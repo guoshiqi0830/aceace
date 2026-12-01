@@ -2,7 +2,7 @@
 
 ## Context
 
-当前仓库只有 README 和 OpenSpec 脚手架。首版从一个本地进程开始，所有牌局状态放在内存中。两席各以 1,000 虚拟筹码开赛，盲注固定为 5/10。两种比赛模式共用[牌局规则](specs/holdem-engine/spec.md)。双人盲位、行动顺序和最小加注以 Poker TDA 的规则为参考。 [Poker TDA 规则](https://www.pokertda.com/view-poker-tda-rules/)
+当前仓库只有 README 和 OpenSpec 脚手架。首版在一个本地进程内运行，所有牌局状态放在内存中。两席各以 1,000 虚拟筹码开赛，盲注固定为 5/10。两种比赛模式共用牌局规则。双人盲位、行动顺序和最小加注以 Poker TDA 的规则为参考。 [牌局规则](specs/holdem-engine/spec.md) · [Poker TDA 规则](https://www.pokertda.com/view-poker-tda-rules/)
 
 ## Goals / Non-Goals
 
@@ -10,6 +10,7 @@
 
 - 牌局引擎可以在没有终端或网络的测试环境中运行。
 - 终端界面和模型适配器都通过明确的可见视图访问牌局，所有动作经过同一套规则校验。
+- 在引擎开发前，用可运行的牌桌原型验证观感、键盘路径、动画和终端适配。
 
 ## Decisions
 
@@ -17,24 +18,41 @@
 
 用 Bun 运行 TypeScript，使用 `@opentui/core`、`@opentui/solid` 和 SolidJS。Bun 使用 `@opentui/solid/preload` 转换 TSX。Solid 通过信号更新牌桌视图，在开赛、牌桌、结算三个场景管理键盘焦点。退出和异常结束时由入口统一销毁 renderer。 [OpenTUI Solid 文档](https://opentui.com/docs/bindings/solid/) · [运行时与平台支持](https://opentui.com/docs/getting-started/runtime-support/)
 
-### 牌桌状态与展示
+静态原型使用样例牌面和事件验证牌桌布局、卡牌辨识度、筹码移动和最短键盘操作路径。以牌面、筹码和行动座位为视觉焦点，形成终端牌桌的游戏感。宽屏采用顶部牌局信息、中央牌桌、右侧历史和模型状态、底部操作区。窄窗将右侧内容折叠为可通过键盘查看的区域，并保留中央牌面和底部操作。布局断点、牌面样式和动画节奏由原型在普通终端和 Herdr 窗格中的表现决定。优先验证方向键、Tab、Enter 和 Esc 的行为，以及缩放后的输入焦点。 [终端规格](specs/terminal-poker/spec.md) · [OpenTUI Renderer](https://opentui.com/docs/core-concepts/renderer/) · [Herdr 键盘文档](https://herdr.dev/tui/docs/keyboard/)
 
-引擎维护牌堆、街道、按钮位、行动座位、待响应座位、每街与整手投入、上次完整加注额和结算结果。注入随机源或固定牌序，使测试能复现特定牌局。生产洗牌和内置机器人使用独立的随机状态。合法动作及金额范围由引擎生成，由同一引擎校验。全下按投入归入跟注、下注或加注，并在结算时从较高的累计投入中退回超额。摊牌比较七张牌的最佳五张，按牌型和踢脚牌排序。
+### 牌桌状态与动作
 
-控制器按座位和牌局阶段生成明确字段的视图。人机模式给界面玩家视图，AI 对战给界面公开观战视图。AI 请求只使用当前座位的专用视图，公开历史只包括当前手已发生的动作，密钥与牌桌状态各自管理。
+状态使用以 `seatId` 标识的 `players`，以 `actingSeat`、`dealerSeat` 表示位置，按座位维护每轮及整手的 `contributions`，用 `winners` 表示结算的获胜座位。开局校验两席，行动调度和单一底池结算直接使用双人规则。牌堆、下注轮、待响应座位和最近完整加注增量由引擎维护。注入随机源或固定牌序以复现牌局，洗牌和内置机器人使用独立的随机状态。
+
+引擎生成并校验合法动作及金额范围，输入边界把 All-in 快捷操作按当前牌局转换为底层动作。合法转换提交状态和已发生的游戏事件，非法输入只返回拒绝结果。引擎本身可同步执行，牌局规则层不依赖 UI、动画、帧率或定时器。 [牌局规则](specs/holdem-engine/spec.md)
+
+### 事件与视觉状态
+
+`Game Engine → Game Events → Presentation → OpenTUI`。引擎输出发牌、公共牌揭示、动作与筹码投入、行动座位变更、摊牌和结算等已提交的事实。控制器在事件进入界面或动画队列前，按事件发生时的可见性投影字段。发牌事件对隐藏座位只传座位与牌张数，摊牌事件只携带此时已公开的底牌，弃牌结算沿用覆盖状态。人机模式用玩家视角，AI 观战用公开视角。AI 决策使用当前座位的观察数据，公开行动历史仅包括本手已发生的动作。
+
+Presentation 维护临时视觉状态，依序播放当前事件批次。优先用 OpenTUI Timeline 和内置 easing 插值移动位置、翻牌进度和筹码偏移，用自定义 Renderable 绘制原型验证确有需要的牌面或筹码效果。当前行动和获胜高亮来自可见视图，AI 等待动画由控制器的决策状态驱动。正常播放按事件顺序展示揭牌，结束或跳过时向最新可见快照对齐。整个视觉层只写展示数据。 [OpenTUI Timeline](https://opentui.com/docs/application-apis/animation/) · [自定义 Renderable](https://opentui.com/docs/extend/custom-renderables/)
+
+动画默认开启，用户可通过键盘切换。关动画、暂停和缩放时取消当前 Timeline 并对齐最新可见快照，缩放后用新尺寸重新排版。合法键盘输入随时交给控制器，必要时先跳过当前视觉效果。单步提交一次动作后只播放该动作产生的事件，下一次单步可以跳过未播完的效果。退出时清理待播事件、动画句柄和等待动画，再销毁 renderer。视觉效果的完成回调只负责显示收尾。
 
 ### 统一 AI 动作接口
 
-控制器向代理传入当前座位的决策视图和取消信号，代理返回一个候选动作。内置机器人从合法动作中选择，使用自己的底牌、公共牌和跟注成本做简单判断。模型代理以非流式 `POST {baseUrl}/chat/completions` 接入服务，从 `choices[0].message.content` 读取 JSON。服务基址由用户配置并包含服务所需的 API 路径前缀，例如 `https://api.openai.com/v1`。请求主体使用 `model` 和 `messages`，模型通过提示词获得决策视图和动作格式。响应形如 `{"action":"raise","to":120}` 或 `{"action":"check"}`，`to` 仅用于下注、加注，表示本街投入总额。模型适配器校验结构，引擎校验实际动作。 [Chat Completions API](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
+内置机器人和模型适配器共用 `PlayerAgent`。控制器调用 `decide(observation: PlayerObservation, signal: AbortSignal): Promise<Action>` 获得候选动作。观察数据和合法动作的范围见 AI 规格与牌局规则。内置机器人用自己的底牌、公共牌和跟注成本做简单判断。供应商、网络请求和响应解析封装在适配器内。 [AI 规格](specs/poker-ai/spec.md) · [牌局规则](specs/holdem-engine/spec.md)
 
-启动时读取可选的本地 JSON 配置，其中每个模型条目包含名称、`baseUrl`、`model` 和可选的 `apiKeyEnv`。界面按座位选择配置，激活时才解析对应凭据。地址接受 HTTP(S)，禁止内嵌凭据和自动跟随重定向。认证使用对应环境变量提供的 Bearer 密钥。公开牌局事件只记录动作、金额和结构化失败类型。
+首版适配器用 `fetch` 发送非流式 `POST {baseUrl}/chat/completions`，使用 `model` 和 `messages` 传入观察数据和动作格式，从 `choices[0].message.content` 读取 JSON。响应形如 `{"action":"raise","to":120}` 或 `{"action":"check"}`。模型适配器校验响应结构，引擎校验动作在本轮是否可用。 [Chat Completions API](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
+
+启动时读取可选的本地 JSON 配置。每个模型条目包含 `name`、`baseUrl`、`model`、可选的 `apiKeyEnv` 和可选的 `timeoutMs`。界面按座位选择配置，激活时才解析对应凭据。`baseUrl` 包含服务所需的 API 路径前缀，例如 `https://api.openai.com/v1`。地址接受 HTTP(S)，禁止内嵌凭据和自动跟随重定向。认证使用对应环境变量提供的 Bearer 密钥。`timeoutMs` 是独立的正整数毫秒配置，省略时使用 15,000 毫秒默认值。
+
+控制器在动作提交成功时记录来源。正常模型响应记为模型决策，失败分为非法动作、响应解析失败、请求超时和服务异常。失败记录与实际提交的系统兜底动作通过同一回合关联，便于从行动历史区分模型主动弃牌和系统兜底弃牌。控制器记录结构化分类，模型原文和凭据留在适配器边界内。
 
 ### 回合调度与取消
 
-控制器同一时间只接纳一个决策，用比赛、本手及行动版本标识提交目标，并为每次请求生成独立令牌。模型请求从发起到解析使用 15 秒时限。超时或失败只执行一次规格定义的兜底动作。暂停或退出时取消计时器和当前请求，并清除请求令牌，避免迟到响应写入。继续和单步从当前牌局状态生成新请求。自动播放使用可取消的定时器，在动作和结算后给界面留出渲染时间。
+控制器同一时间只接纳一个决策，用比赛、本手及行动版本标识提交目标，并为每次请求生成独立令牌。模型时限按当前座位配置，从发起请求计到响应解析结束。超时或失败只执行一次规格定义的兜底动作。暂停或退出时取消计时器和当前请求，并清除请求令牌，避免迟到响应写入。继续和单步从当前牌局状态生成新请求。控制器用可取消的定时器掌握自动播放的动作间隔和结算停留时间。暂停后保留已提交的规则结果，单步独立于自动播放。
+
+AI 对战的最大手数由开赛设置传入控制器。每手完成筹码结算后累加计数，达到上限便保留最后一手的结果，并结束后续调度。模型调用次数和比赛时长可在后续作为额外终止条件评估。
 
 ## Risks / Trade-offs
 
 - 模型兼容性和延迟随服务而异。首版使用非流式文本 JSON，验收覆盖可控的本地 HTTP 测试服务和可选的真实模型试跑。
 - 边界下注容易出现提前结束或筹码重复结算。用固定牌序和筹码组合验证大小盲、短码全下、退回超额、平分底池和跨手余额。
 - 暂停与响应可能同时发生。控制器在接纳结果前校验当前请求令牌和行动版本，测试覆盖暂停后旧请求晚到、连续单步和退出。
+- 终端宽度和复用环境可能影响牌面、焦点和动画。先用静态原型实测，动画中断后用可见快照恢复视图。
