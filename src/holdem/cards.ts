@@ -94,6 +94,15 @@ export function compareHands(left: HandValue, right: HandValue): number {
 }
 
 export function bestFive(cards: readonly Card[]): HandValue {
+  if (cards.length === 6) {
+    validateCards(cards, 6)
+    let best = rankFive(cards.slice(1))
+    for (let i = 1; i < cards.length; i++) {
+      const candidate = rankFive(cards.filter((_, index) => index !== i))
+      if (compareHands(candidate, best) > 0) best = candidate
+    }
+    return best
+  }
   validateCards(cards, 7)
   let best = rankFive(cards.slice(2))
 

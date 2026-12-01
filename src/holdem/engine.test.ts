@@ -94,6 +94,28 @@ describe("heads-up dealing and betting", () => {
     expect(reRaise.snapshot.hand).toMatchObject({ lastFullRaise: 50, pot: 230 })
   })
 
+  test("handles multiple minimum re-raises with deep stacks and distinct check/call options", () => {
+    const engine = match(100_000, 100_000)
+    const { snapshot } = success(engine.startHand())
+    expect(snapshot.hand?.legalActions).toContainEqual({ type: "call", amount: 5 })
+    expect(snapshot.hand?.legalActions).not.toContainEqual({ type: "check" })
+    act(engine, { type: "call" })
+    expect(engine.getSnapshot().hand?.legalActions).toContainEqual({ type: "check" })
+    act(engine, { type: "check" })
+
+    act(engine, { type: "bet", to: 10 })
+    for (let to = 20; to <= 120; to += 10) {
+      const { legalActions } = engine.getSnapshot().hand!
+      expect(legalActions).toContainEqual({ type: "raise", minTo: to, maxTo: 99_990 })
+      expect(legalActions).not.toContainEqual({ type: "check" })
+      act(engine, { type: "raise", to })
+    }
+    const { hand, players } = act(engine, { type: "call" }).snapshot
+    expect(hand).toMatchObject({ street: "turn", pot: 260, lastFullRaise: 10 })
+    expect(hand?.legalActions).toContainEqual({ type: "check" })
+    expect(players.map(({ stack, streetContribution }) => [stack, streetContribution])).toEqual([[99_870, 0], [99_870, 0]])
+  })
+
   test("allows only a true short all-in raise below the minimum and never raises into an all-in seat", () => {
     const engine = match(50)
     flop(engine)

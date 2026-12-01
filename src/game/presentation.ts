@@ -1,0 +1,117 @@
+import type { PresentationBatch, BatchIdentity } from "./controller"
+import type { TableView, TablePlayer, VisibleGameEvent } from "./views"
+
+export function applyVisibleEvent(view: TableView, event: VisibleGameEvent): TableView {
+  if (event.type === "hand-started") {
+    return {
+      ...view, history: [], winner: null,
+      players: view.players.map((player) => ({ ...player, cards: [], contribution: 0, streetContribution: 0 })),
+      hand: {
+        id: event.handId, dealerSeat: event.dealerSeat, street: "preflop", board: [], pot: 0,
+        actingSeat: null, actionVersion: 0, legalActions: [], result: null,
+      },
+    }
+  }
+
+  const { hand } = view
+  if (!hand || hand.id !== event.handId) return view
+
+  switch (event.type) {
+    case "blind-posted":
+    case "uncalled-returned":
+    case "action-taken": {
+      const updatePlayer = (player: TablePlayer) => player.seatId !== event.seatId ? player : {
+        ...player, stack: event.stack, streetContribution: event.streetContribution,
+        contribution: player.contribution + (event.type === "uncalled-returned" ? -event.amount : event.amount),
+      }
+      return {
+        ...view, players: view.players.map(updatePlayer),
+        hand: { ...hand, pot: event.pot, actingSeat: null, legalActions: [] },
+        history: event.type === "action-taken" ? [...view.history, event] : view.history,
+      }
+    }
+    case "hole-cards-dealt":
+    case "hole-cards-revealed":
+      return {
+        ...view,
+        players: view.players.map((player) => ({
+          ...player, cards: event.hands.find(({ seatId }) => seatId === player.seatId)?.cards ?? player.cards,
+        })),
+      }
+    case "board-revealed":
+      return {
+        ...view, hand: { ...hand, board: [...hand.board, ...event.cards], street: event.street, actingSeat: null, legalActions: [] },
+        players: view.players.map((player) => ({ ...player, streetContribution: 0 })),
+      }
+    case "acting-seat-changed":
+      return { ...view, hand: { ...hand, actionVersion: event.actionVersion, actingSeat: event.seatId, legalActions: [] } }
+    case "hand-settled":
+      return {
+        ...view, hand: { ...hand, result: event.result, pot: 0, actingSeat: null, legalActions: [] },
+        players: view.players.map((player) => ({
+          ...player, stack: event.stacks.find(({ seatId }) => seatId === player.seatId)?.stack ?? player.stack,
+          contribution: 0, streetContribution: 0,
+        })),
+      }
+    case "match-ended":
+      return { ...view, winner: event.winner }
+  }
+}
+
+type AnimateEvent = (event: VisibleGameEvent, view: TableView, signal: AbortSignal) => Promise<void> | void
+type PlayingBatch = { batch: PresentationBatch; abort: AbortController }
+
+export class TablePresentation {
+  #active: PlayingBatch | null = null
+
+  constructor(
+    private readonly show: (view: TableView) => void,
+    private readonly complete: (identity: BatchIdentity) => void,
+  ) {}
+
+  play(batch: PresentationBatch, animate?: AnimateEvent) {
+    this.cancel()
+    if (!animate) {
+      this.show(batch.after)
+      this.complete(batch)
+      return
+    }
+    const active = { batch, abort: new AbortController() }
+    this.#active = active
+    void this.#play(active, animate)
+  }
+
+  skip() {
+    const batch = this.#active?.batch
+    this.cancel()
+    if (batch) {
+      this.show(batch.after)
+      this.complete(batch)
+    }
+  }
+
+  cancel() {
+    const active = this.#active
+    this.#active = null
+    active?.abort.abort()
+  }
+
+  async #play(active: PlayingBatch, animate: AnimateEvent) {
+    const { batch, abort } = active
+    let view = batch.before
+    this.show(view)
+    try {
+      for (const event of batch.events) {
+        if (this.#active !== active) return
+        const motion = animate(event, view, abort.signal)
+        if (motion) await motion
+        if (this.#active !== active) return
+        view = applyVisibleEvent(view, event)
+        this.show(view)
+      }
+    } catch {
+      // A failed visual effect can be skipped without affecting the game.
+    }
+    if (this.#active === active) this.skip()
+  }
+}

@@ -1,0 +1,109 @@
+import type { Card } from "../holdem/cards"
+import type { GameEvent, MatchSnapshot, SeatId, Street } from "../holdem/engine"
+
+type Player = MatchSnapshot["players"][number]
+type Hand = NonNullable<MatchSnapshot["hand"]>
+type PublicPlayer = Pick<Player, "seatId" | "stack" | "contribution" | "streetContribution">
+type BlindInfo = MatchSnapshot["blinds"]
+
+export type PublicAction = Extract<GameEvent, { type: "action-taken" }> & { readonly street: Street }
+
+export type VisibleGameEvent = Exclude<GameEvent, { type: "hole-cards-dealt" | "action-taken" }>
+  | PublicAction
+  | {
+    readonly type: "hole-cards-dealt"
+    readonly handId: number
+    readonly hands: readonly { readonly seatId: SeatId; readonly cards: readonly (Card | null)[] }[]
+  }
+
+export interface TablePlayer extends PublicPlayer {
+  readonly cards: readonly (Card | null)[]
+}
+
+export interface TableView {
+  readonly blinds: BlindInfo
+  readonly players: readonly TablePlayer[]
+  readonly hand: Omit<Hand, "lastFullRaise"> | null
+  readonly history: readonly PublicAction[]
+  readonly winner: SeatId | null
+}
+
+export interface PlayerObservation {
+  readonly seatId: SeatId
+  readonly handId: number
+  readonly dealerSeat: SeatId
+  readonly street: Street
+  readonly holeCards: readonly Card[]
+  readonly board: readonly Card[]
+  readonly players: readonly PublicPlayer[]
+  readonly pot: number
+  readonly blinds: BlindInfo
+  readonly toCall: number
+  readonly legalActions: Hand["legalActions"]
+  readonly history: readonly PublicAction[]
+}
+
+function publicPlayer({ seatId, stack, contribution, streetContribution }: Player): PublicPlayer {
+  return { seatId, stack, contribution, streetContribution }
+}
+
+export function observePlayer(snapshot: MatchSnapshot, seatId: SeatId, history: readonly PublicAction[]): PlayerObservation | null {
+  const { hand } = snapshot
+  const player = snapshot.players.find((player) => player.seatId === seatId)
+  if (!player || !hand || hand.actingSeat !== seatId) return null
+  const call = hand.legalActions.find((action) => action.type === "call")
+
+  return structuredClone({
+    seatId, handId: hand.id, dealerSeat: hand.dealerSeat, street: hand.street,
+    holeCards: player.holeCards, board: hand.board, players: snapshot.players.map(publicPlayer),
+    pot: hand.pot, blinds: snapshot.blinds, toCall: call && "amount" in call ? call.amount : 0,
+    legalActions: hand.legalActions, history,
+  })
+}
+
+export function projectTable(snapshot: MatchSnapshot, viewer: SeatId, history: readonly PublicAction[]): TableView {
+  const { hand } = snapshot
+  return structuredClone({
+    blinds: snapshot.blinds,
+    winner: snapshot.winner,
+    history,
+    players: snapshot.players.map((player) => ({
+      ...publicPlayer(player),
+      cards: player.seatId === viewer || hand?.result?.reason === "showdown"
+        ? player.holeCards : player.holeCards.map(() => null),
+    })),
+    hand: hand && {
+      id: hand.id, actionVersion: hand.actionVersion, dealerSeat: hand.dealerSeat, actingSeat: hand.actingSeat,
+      street: hand.street, board: hand.board, pot: hand.pot, result: hand.result,
+      legalActions: hand.actingSeat === viewer ? hand.legalActions : [],
+    },
+  })
+}
+
+export function projectEvents(events: readonly GameEvent[], viewer: SeatId, initialStreet: Street): VisibleGameEvent[] {
+  let street = initialStreet
+  return events.map((event) => {
+    switch (event.type) {
+      case "hand-started":
+        street = "preflop"
+        return event
+      case "board-revealed":
+        street = event.street
+        return event
+      case "hole-cards-dealt":
+        return {
+          type: event.type, handId: event.handId,
+          hands: event.hands.map(({ seatId, cards }) => ({ seatId, cards: seatId === viewer ? [...cards] : cards.map(() => null) })),
+        }
+      case "action-taken":
+        return { ...event, street }
+      case "blind-posted":
+      case "hole-cards-revealed":
+      case "acting-seat-changed":
+      case "uncalled-returned":
+      case "hand-settled":
+      case "match-ended":
+        return event
+    }
+  })
+}

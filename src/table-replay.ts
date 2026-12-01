@@ -5,54 +5,96 @@ import {
   getTimelineEngine,
   type OptimizedBuffer,
   type RenderableOptions,
-  type Timeline,
 } from "@opentui/core"
-import { extend, onResize, useRenderer } from "@opentui/solid"
-import { createSignal, onCleanup } from "solid-js"
+import { extend, useRenderer } from "@opentui/solid"
+import { createEffect, createSignal, onCleanup, type Accessor } from "solid-js"
+import type { Card } from "./holdem/cards"
+import type { TableView, VisibleGameEvent } from "./game/views"
 
-type ReplayFrame = { deal: number; flip: number; chips: number }
-const restingFrame: ReplayFrame = { deal: 1, flip: 1, chips: 1 }
+type Chip = { readonly seat: number; readonly amount: number }
+type MotionEffect =
+  | { readonly kind: "deal" }
+  | { readonly kind: "board"; readonly offset: number; readonly cards: readonly Card[] }
+  | { readonly kind: "chips"; readonly chips: readonly Chip[]; readonly intoPot: boolean }
 
-export function useTableReplay() {
+type MotionFrame = { readonly effect: MotionEffect; readonly progress: number }
+
+function motionFor(event: VisibleGameEvent, view: TableView): { effect: MotionEffect; duration: number } | undefined {
+  switch (event.type) {
+    case "hole-cards-dealt":
+      return { effect: { kind: "deal" }, duration: 240 }
+    case "board-revealed":
+      return { effect: { kind: "board", cards: event.cards, offset: view.hand?.board.length ?? 0 }, duration: event.cards.length > 1 ? 320 : 180 }
+    case "blind-posted":
+    case "action-taken":
+    case "uncalled-returned": {
+      if (event.amount === 0) return
+      const seat = view.players.findIndex(({ seatId }) => seatId === event.seatId)
+      return {
+        effect: { kind: "chips", chips: [{ seat, amount: event.amount }], intoPot: event.type !== "uncalled-returned" },
+        duration: event.type === "blind-posted" ? 100 : 180,
+      }
+    }
+    case "hand-settled":
+      return {
+        effect: { kind: "chips", chips: event.result.awards.map(({ seatId, amount }) => ({ seat: view.players.findIndex((player) => player.seatId === seatId), amount })), intoPot: false },
+        duration: 260,
+      }
+  }
+}
+
+export function useTableMotion(enabled: Accessor<boolean>, waiting: Accessor<boolean>) {
   const renderer = useRenderer()
   const engine = getTimelineEngine(renderer)
-  const [frame, setFrame] = createSignal(restingFrame)
-  const [enabled, setEnabled] = createSignal(true)
-  let active: Timeline | undefined
+  const [frame, setFrame] = createSignal<MotionFrame | null>(null)
+  const [dots, setDots] = createSignal("…")
 
-  function finish() {
-    if (active) {
-      active.pause()
-      engine.unregister(active)
-      active = undefined
-    }
-    setFrame(restingFrame)
+  function play(event: VisibleGameEvent, view: TableView, signal: AbortSignal): Promise<void> | undefined {
+    const motion = motionFor(event, view)
+    if (!motion || signal.aborted) return
+    const { effect, duration } = motion
+    return new Promise<void>((resolve) => {
+      const tween = { progress: 0 }
+      let finished = false
+      const timeline = createTimeline({ autoplay: false, duration, onComplete: finish }, renderer)
+      function finish() {
+        if (finished) return
+        finished = true
+        timeline.pause()
+        engine.unregister(timeline)
+        signal.removeEventListener("abort", finish)
+        setFrame(null)
+        resolve()
+      }
+      signal.addEventListener("abort", finish, { once: true })
+      setFrame({ effect, progress: 0 })
+      timeline.add(tween, {
+        progress: 1, duration, ease: effect.kind === "deal" ? "outQuad" : "inOutSine",
+        onUpdate: () => {
+          if (!finished) setFrame({ effect, progress: tween.progress })
+        },
+      })
+      timeline.play()
+    })
   }
 
-  function play() {
-    finish()
-    if (!enabled()) return
+  createEffect(() => {
+    if (!enabled() || !waiting()) return
+    const tween = { progress: 0 }
+    const duration = 480
+    const timeline = createTimeline({ autoplay: false, loop: true, duration }, renderer)
+    timeline.add(tween, {
+      progress: 1, duration,
+      onUpdate: () => setDots(".".repeat(1 + Math.min(2, Math.floor(tween.progress * 3)))),
+    }).play()
+    onCleanup(() => {
+      timeline.pause()
+      engine.unregister(timeline)
+      setDots("…")
+    })
+  })
 
-    const motion: ReplayFrame = { deal: 0, flip: 0, chips: 0 }
-    const sync = () => setFrame({ ...motion })
-    sync()
-
-    // The sample events only change the visual frame. The sample hand stays fixed.
-    active = createTimeline({ autoplay: false, duration: 1250, onComplete: finish }, renderer)
-    active.add(motion, { deal: 1, duration: 350, ease: "outQuad", onUpdate: sync })
-    active.add(motion, { flip: 1, duration: 400, ease: "inOutSine", onUpdate: sync }, 350)
-    active.add(motion, { chips: 1, duration: 450, ease: "inOutQuad", onUpdate: sync }, 750)
-    active.play()
-  }
-
-  function toggle() {
-    setEnabled(!enabled())
-    finish()
-  }
-
-  onResize(finish)
-  onCleanup(finish)
-  return { frame, enabled, play, toggle, finish }
+  return { frame, dots, play }
 }
 
 const cardInk = RGBA.fromHex("#B0C2B8")
@@ -60,26 +102,29 @@ const cardBack = RGBA.fromHex("#356253")
 const chipInk = RGBA.fromHex("#F1CD82")
 
 class TableMotion extends Renderable {
-  private current: ReplayFrame = restingFrame
+  private current: MotionFrame | null = null
 
-  set frame(frame: ReplayFrame) {
+  set frame(frame: MotionFrame | null) {
     this.current = frame
     this.requestRender()
   }
 
   protected override renderSelf(buffer: OptimizedBuffer) {
-    const { deal, flip, chips } = this.current
+    if (!this.current || this.width < 36) return
+    const { effect, progress } = this.current
     const center = this.x + Math.floor(this.width / 2)
     const middle = this.y + Math.floor(this.height / 2)
     const travel = Math.max(1, Math.floor(this.height * 0.32))
-
-    if (deal < 1) {
-      const offset = Math.round(deal * travel)
+    if (effect.kind === "deal") {
+      const offset = Math.round(progress * travel)
       buffer.drawText("░░", center - 14, middle - offset, cardInk, cardBack)
       buffer.drawText("░░", center + 12, middle + offset, cardInk, cardBack)
-    } else if (flip === 1 && chips < 1) {
-      const offset = Math.round(chips * travel)
-      buffer.drawText("● +30", center + 12, middle - travel + offset, chipInk)
+    } else if (effect.kind === "chips") {
+      for (const { seat, amount } of effect.chips) {
+        const towardSeat = effect.intoPot ? 1 - progress : progress
+        const offset = Math.round(towardSeat * travel) * (seat === 0 ? 1 : -1)
+        buffer.drawText(`● ${amount}`, center + (seat === 0 ? 11 : -16), middle + offset, chipInk)
+      }
     }
   }
 }
@@ -88,7 +133,7 @@ declare module "@opentui/solid" {
   interface OpenTUIComponents {
     "table-motion": new (
       context: ConstructorParameters<typeof TableMotion>[0],
-      options: RenderableOptions<TableMotion> & { frame?: ReplayFrame },
+      options: RenderableOptions<TableMotion> & { frame?: MotionFrame | null },
     ) => TableMotion
   }
 }

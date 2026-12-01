@@ -71,4 +71,11 @@ describe("cards and hand evaluation", () => {
     expect(() => evaluateFive(["As", "As", "2s", "3s", "4s"])).toThrow(RangeError)
     expect(() => bestFive(board)).toThrow(RangeError)
   })
+
+  test("evaluates the best five on the turn with six available cards", () => {
+    const hand = bestFive(["2d", "As", "Ad", "Ac", "Ks", "Kh"])
+    expect(hand.category).toBe("full-house")
+    expect(hand.tieBreak).toEqual([14, 13])
+    expect(hand.cards).not.toContain("2d")
+  })
 })
