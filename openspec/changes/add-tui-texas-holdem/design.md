@@ -18,7 +18,7 @@
 
 用 Bun 运行 TypeScript，使用 `@opentui/core`、`@opentui/solid` 和 SolidJS。Bun 使用 `@opentui/solid/preload` 转换 TSX。Solid 通过信号更新牌桌视图，在开赛、牌桌、结算三个场景管理键盘焦点。退出和异常结束时由入口统一销毁 renderer。 [OpenTUI Solid 文档](https://opentui.com/docs/bindings/solid/) · [运行时与平台支持](https://opentui.com/docs/getting-started/runtime-support/)
 
-静态原型使用样例牌面和事件验证牌桌布局、卡牌辨识度、筹码移动和最短键盘操作路径。以牌面、筹码和行动座位为视觉焦点，形成终端牌桌的游戏感。宽屏采用顶部牌局信息、中央牌桌、右侧历史和模型状态、底部操作区。窄窗将右侧内容折叠为可通过键盘查看的区域，并保留中央牌面和底部操作。布局断点、牌面样式和动画节奏由原型在普通终端和 Herdr 窗格中的表现决定。优先验证方向键、Tab、Enter 和 Esc 的行为，以及缩放后的输入焦点。 [终端规格](specs/terminal-poker/spec.md) · [OpenTUI Renderer](https://opentui.com/docs/core-concepts/renderer/) · [Herdr 键盘文档](https://herdr.dev/tui/docs/keyboard/)
+静态原型使用样例牌面和事件验证牌桌布局、卡牌辨识度、筹码移动和最短键盘操作路径。以牌面、筹码和行动座位为视觉焦点，形成终端牌桌的游戏感。宽屏采用顶部牌局信息、中央牌桌、右侧历史和模型状态、底部操作区。窄窗将右侧内容折叠为可通过键盘查看的区域，并保留中央牌面和底部操作。布局断点、牌面样式和动画节奏由原型在普通终端中的表现决定。优先验证方向键、Tab、Enter 和 Esc 的行为，以及缩放后的输入焦点。 [终端规格](specs/terminal-poker/spec.md) · [OpenTUI Renderer](https://opentui.com/docs/core-concepts/renderer/)
 
 ### 牌桌状态与动作
 
@@ -55,4 +55,4 @@ AI 对战的最大手数由开赛设置传入控制器。每手完成筹码结�
 - 模型兼容性和延迟随服务而异。首版使用非流式文本 JSON，验收覆盖可控的本地 HTTP 测试服务和可选的真实模型试跑。
 - 边界下注容易出现提前结束或筹码重复结算。用固定牌序和筹码组合验证大小盲、短码全下、退回超额、平分底池和跨手余额。
 - 暂停与响应可能同时发生。控制器在接纳结果前校验当前请求令牌和行动版本，测试覆盖暂停后旧请求晚到、连续单步和退出。
-- 终端宽度和复用环境可能影响牌面、焦点和动画。先用静态原型实测，动画中断后用可见快照恢复视图。
+- 终端尺寸变化可能影响牌面、焦点和动画。先用静态原型实测，动画中断后用可见快照恢复视图。
