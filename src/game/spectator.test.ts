@@ -177,6 +177,7 @@ test("a small viewport cancels the request and enlargement requires explicit res
   const hand = controller.getState().table?.hand
   controller.setViewportAvailable(false)
   expect(first.calls[0].signal.aborted).toBe(true)
+  expect(controller.getDecisionWait()).toBeNull()
   expect(controller.getState()).toMatchObject({ playback: "paused", thinking: false })
   expect(controller.resume()).toBe(false)
   expect(controller.step()).toBe(false)
@@ -192,6 +193,30 @@ test("a small viewport cancels the request and enlargement requires explicit res
   expect(first.calls).toHaveLength(2)
   expect(first.calls[1].observation).toEqual(first.calls[0].observation)
   controller.exit()
+})
+
+test("waiting time describes only the active request and ends when it completes or is cancelled", async () => {
+  const first = new DeferredAgent()
+  const second = new DeferredAgent()
+  const { controller, clock } = game(first, second)
+  controller.startMatch()
+  expect(controller.getDecisionWait()).toBeNull()
+  present(controller)
+  clock.tick(5)
+  const wait = controller.getDecisionWait()
+  expect(wait).toMatchObject({ seatId: "one", elapsedMs: 0, timeoutMs: 20 })
+  clock.tick(11)
+  expect(controller.getDecisionWait()).toEqual({ ...wait!, elapsedMs: 11 })
+  first.calls[0].reply({ type: "call" })
+  await Promise.resolve()
+  expect(controller.getDecisionWait()).toBeNull()
+  present(controller)
+  clock.tick(5)
+  expect(controller.getDecisionWait()).toMatchObject({ seatId: "two", elapsedMs: 0, timeoutMs: 40 })
+  controller.pause()
+  expect(controller.getDecisionWait()).toBeNull()
+  clock.tick(100)
+  expect(clock.jobs.size).toBe(0)
 })
 
 test("shrinking during confirmation cancels autoplay even after the dialog closes", () => {

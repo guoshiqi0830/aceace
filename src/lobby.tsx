@@ -2,6 +2,8 @@ import { TextAttributes } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid"
 import { For, Show, createSignal } from "solid-js"
 import type { ModelCatalog } from "./game/model-config"
+import { animationLabel, type AnimationSpeed } from "./table-animation"
+import { tableFits } from "./table-layout"
 import { colors } from "./table-theme"
 
 export interface LobbySelection {
@@ -15,8 +17,8 @@ type Row = "mode" | "first" | "second" | "limit"
 
 export function Lobby(props: {
   catalog: ModelCatalog
-  animationEnabled: boolean
-  toggleAnimation: () => void
+  speed: AnimationSpeed
+  cycleSpeed: () => void
   start: (selection: LobbySelection) => string | undefined
 }) {
   const renderer = useRenderer()
@@ -29,7 +31,7 @@ export function Lobby(props: {
   const [spectatorLimit, setSpectatorLimit] = createSignal("20")
   const [error, setError] = createSignal("")
 
-  const fits = () => dimensions().width >= 42 && dimensions().height >= 18
+  const fits = () => tableFits(dimensions().width, dimensions().height)
   const modelCount = () => props.catalog.models.length
   const rows = (): readonly Row[] => mode() === "human" ? ["mode", "second", "limit"] : ["mode", "first", "second", "limit"]
   const menu = [
@@ -49,7 +51,7 @@ export function Lobby(props: {
     }
     if (key.name === "m") {
       key.preventDefault()
-      props.toggleAnimation()
+      props.cycleSpeed()
       return
     }
     if (!fits()) return
@@ -141,10 +143,10 @@ export function Lobby(props: {
           <Show when={dimensions().width >= 52} fallback={
             <>
               <text fg={colors.muted}>↑/↓ Select · ←/→ Change</text>
-              <text fg={colors.muted}>{`M FX ${props.animationEnabled ? "on" : "off"} · Esc Quit`}</text>
+              <text fg={colors.muted}>{`M ${animationLabel[props.speed]} · Esc Quit`}</text>
             </>
           }>
-            <text fg={colors.muted} wrapMode="none">{`↑/↓ Select · ←/→ Change · M FX ${props.animationEnabled ? "on" : "off"} · Esc Quit`}</text>
+            <text fg={colors.muted} wrapMode="none">{`↑/↓ Select · ←/→ Change · M ${animationLabel[props.speed]} · Esc Quit`}</text>
           </Show>
         </box>
       </Show>

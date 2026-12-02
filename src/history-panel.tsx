@@ -3,7 +3,7 @@ import { For } from "solid-js"
 import type { DecisionRecord, SeatLabel } from "./game/controller"
 import { decisionForAction } from "./game/presentation"
 import type { PublicAction } from "./game/views"
-import { colors, seatName, title } from "./table-theme"
+import { colors, seatName, title, visibleActionLabel } from "./table-theme"
 
 export function HistoryPanel(props: {
   history: readonly PublicAction[]
@@ -15,10 +15,9 @@ export function HistoryPanel(props: {
   const end = () => Math.max(0, props.history.length - props.offset)
   const start = () => Math.max(0, end() - props.rows)
   const failure = (entry: PublicAction) => decisionForAction(entry, props.decisions)?.source === "fallback"
-  const line = (entry: PublicAction) => {
-    const { action, seatId, street, amount } = entry
-    const label = "to" in action ? `${action.type} ${action.to}` : action.type === "call" ? `call ${amount}` : action.type
-    return `${failure(entry) ? "! " : ""}${street === "preflop" ? "Pre" : title(street)} · ${label} · ${seatName(props.seats, seatId)}`
+  const action = (entry: PublicAction) => {
+    const street = entry.street === "preflop" ? "Pre" : title(entry.street)
+    return `${failure(entry) ? "! " : ""}${street} · ${visibleActionLabel(entry)}`
   }
   return (
     <box width="100%" height="100%" paddingX={1} paddingY={1} overflow="hidden" backgroundColor={colors.panel}>
@@ -27,7 +26,14 @@ export function HistoryPanel(props: {
         {props.history.length ? `PgUp/PgDn · ${start() + 1}–${end()}/${props.history.length}` : "No actions yet"}
       </text>
       <For each={props.history.slice(start(), end())}>
-        {(entry) => <text fg={failure(entry) ? colors.error : colors.muted} wrapMode="none" truncate>{line(entry)}</text>}
+        {(entry) => (
+          <box flexDirection="row" height={1} gap={1}>
+            <text fg={failure(entry) ? colors.error : colors.muted} flexShrink={0} wrapMode="none">{action(entry)}</text>
+            <text fg={colors.muted} flexShrink={1} minWidth={0} wrapMode="none" truncate>
+              {`· ${seatName(props.seats, entry.seatId)}`}
+            </text>
+          </box>
+        )}
       </For>
     </box>
   )

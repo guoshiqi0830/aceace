@@ -66,6 +66,13 @@ export interface GameClock {
   after(milliseconds: number, callback: () => void): () => void
 }
 
+export interface DecisionWait {
+  readonly requestId: number
+  readonly seatId: SeatId
+  readonly elapsedMs: number
+  readonly timeoutMs: number
+}
+
 interface GameOptions {
   readonly createEngine: () => HoldemEngine
   readonly seats: readonly [SeatController, SeatController]
@@ -140,6 +147,14 @@ export class GameController {
 
   getState(): GameState {
     return structuredClone(this.#state)
+  }
+
+  getDecisionWait(): DecisionWait | null {
+    const request = this.#pending
+    if (!request) return null
+    const { timeoutMs, seatId } = request.seat
+    const elapsedMs = Math.min(timeoutMs, Math.max(0, this.#clock.now() - request.started))
+    return { seatId, requestId: request.id, elapsedMs, timeoutMs }
   }
 
   subscribe(listener: (state: GameState) => void): () => void {

@@ -1,4 +1,5 @@
 import type { DecisionRecord, SeatLabel } from "./game/controller"
+import type { PublicAction } from "./game/views"
 import type { LegalAction, SeatId } from "./holdem/engine"
 
 export const colors = {
@@ -10,10 +11,19 @@ export const colors = {
 export const title = (word: string) => word[0].toUpperCase() + word.slice(1)
 export const seatName = (seats: readonly SeatLabel[], seatId: SeatId) => seats.find(seat => seat.seatId === seatId)?.name ?? seatId
 export const chips = (amount: number) => amount.toLocaleString("en-US")
+export const signedChips = (amount: number) => `${amount > 0 ? "+" : ""}${chips(amount)}`
 export const handRank = (category: string) => title(category.replaceAll("-", " "))
 
 export function actionLabel(action: LegalAction): string {
   if (action.type === "call" && "amount" in action) return `Call ${action.amount}`
+  return title(action.type)
+}
+
+export function visibleActionLabel(entry: PublicAction): string {
+  if (entry.stack === 0 && entry.amount > 0) return `All-in +${chips(entry.amount)}`
+  const { action } = entry
+  if ("to" in action) return `${title(action.type)} to ${chips(action.to)}`
+  if (action.type === "call") return `Call ${chips(entry.amount)}`
   return title(action.type)
 }
 

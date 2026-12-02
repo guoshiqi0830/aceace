@@ -7,11 +7,12 @@ import { OpenAICompatibleAgent } from "./game/openai-agent"
 import { HoldemEngine } from "./holdem/engine"
 import { Lobby, type LobbySelection } from "./lobby"
 import { PokerTable } from "./table"
+import { nextAnimationSpeed, type AnimationSpeed } from "./table-animation"
 
 export function App(props: { catalog: ModelCatalog }) {
   const [controller, setController] = createSignal<GameController | null>(null)
-  const [animation, setAnimation] = createSignal(true)
-  const toggleAnimation = () => setAnimation(enabled => !enabled)
+  const [speed, setSpeed] = createSignal<AnimationSpeed>("normal")
+  const cycleSpeed = () => setSpeed(nextAnimationSpeed)
 
   function createAgent(seatId: string, modelId: string | null, localName: string): SeatController {
     if (!modelId) return { type: "agent", seatId, name: localName, agent: new LocalBot(undefined, 280), timeoutMs: DEFAULT_TIMEOUT_MS }
@@ -42,8 +43,8 @@ export function App(props: { catalog: ModelCatalog }) {
   }
 
   return (
-    <Show when={controller()} keyed fallback={<Lobby catalog={props.catalog} start={start} animationEnabled={animation()} toggleAnimation={toggleAnimation} />}>
-      {(match) => <PokerTable controller={match} animationEnabled={animation()} toggleAnimation={toggleAnimation} onLobby={() => setController(null)} />}
+    <Show when={controller()} keyed fallback={<Lobby catalog={props.catalog} start={start} speed={speed()} cycleSpeed={cycleSpeed} />}>
+      {(match) => <PokerTable controller={match} speed={speed()} cycleSpeed={cycleSpeed} onLobby={() => setController(null)} />}
     </Show>
   )
 }

@@ -30,9 +30,9 @@
 
 `Game Engine → Game Events → Presentation → OpenTUI`。引擎输出发牌、公共牌揭示、动作与筹码投入、行动座位变更、摊牌和结算等已提交的事实。控制器在事件进入界面或动画队列前，按事件发生时的可见性投影字段。发牌事件对隐藏座位只传座位与牌张数，摊牌事件只携带此时已公开的底牌，弃牌结算沿用覆盖状态。人机模式用玩家视角，AI 观战用公开视角。AI 决策使用当前座位的观察数据，公开行动历史仅包括本手已发生的动作。
 
-Presentation 维护临时视觉状态，依序播放当前事件批次。优先用 OpenTUI Timeline 和内置 easing 插值移动位置、翻牌进度和筹码偏移，用自定义 Renderable 绘制原型验证确有需要的牌面或筹码效果。当前行动和获胜高亮来自可见视图，AI 等待动画由控制器的决策状态驱动。正常播放按事件顺序展示揭牌，结束或跳过时向最新可见快照对齐。整个视觉层只写展示数据。 [OpenTUI Timeline](https://opentui.com/docs/application-apis/animation/) · [自定义 Renderable](https://opentui.com/docs/extend/custom-renderables/)
+Presentation 维护临时视觉状态，依序播放当前事件批次。优先用 OpenTUI Timeline 插值移动位置、翻牌进度和筹码偏移，用自定义 Renderable 绘制基于实际牌位的牌面和筹码效果。当前行动和获胜高亮来自可见视图，AI 等待提示按控制器的当前请求刷新。正常播放按事件顺序展示揭牌，结束或跳过时向最新可见快照对齐。整个视觉层只写展示数据。 [OpenTUI Timeline](https://opentui.com/docs/application-apis/animation/) · [自定义 Renderable](https://opentui.com/docs/extend/custom-renderables/)
 
-动画默认开启，用户可通过键盘切换。关动画、暂停和缩放时取消当前 Timeline 并对齐最新可见快照，缩放后用新尺寸重新排版。动画完成或跳过后，终端确认新的一帧已展示最新行动版本，再开放玩家操作或请求 AI 决策。用于跳过动画的按键在该次输入中只触发跳过。单步提交一次动作后只播放该动作产生的事件，下一次单步可以跳过未播完的效果。退出时清理待播事件、动画句柄和等待动画，再销毁 renderer。
+动画默认使用正常速度，用户可切换到快速或关闭。切换速度、暂停和缩放时取消当前 Timeline 并对齐最新可见快照，下一批事件使用新的速度和渲染位置。动画完成或跳过后，终端确认新的一帧已展示最新行动版本，再开放玩家操作或请求 AI 决策。用于跳过动画的按键在该次输入中只触发跳过。单步提交一次动作后只播放该动作产生的事件。退出时清理待播事件、动画句柄和等待计时，再销毁 renderer。
 
 ### 统一 AI 动作接口
 
