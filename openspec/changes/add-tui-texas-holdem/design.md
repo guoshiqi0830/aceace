@@ -36,17 +36,17 @@ Presentation 维护临时视觉状态，依序播放当前事件批次。优先�
 
 ### 统一 AI 动作接口
 
-内置机器人和模型适配器共用 `PlayerAgent`。控制器调用 `decide(observation: PlayerObservation, signal: AbortSignal): Promise<Action>` 获得候选动作。观察数据和合法动作的范围见 AI 规格与牌局规则。内置机器人用自己的底牌、公共牌和跟注成本做简单判断。供应商、网络请求和响应解析封装在适配器内。 [AI 规格](specs/poker-ai/spec.md) · [牌局规则](specs/holdem-engine/spec.md)
+内置机器人和模型适配器共用 `PlayerAgent`。控制器按行动座位调用 `decide(observation: PlayerObservation, signal: AbortSignal)` 获得候选动作与可用的 Token Usage。观察数据和合法动作的范围见 AI 规格与牌局规则。内置机器人用自己的底牌、公共牌和跟注成本做简单判断。供应商、网络请求和响应解析封装在适配器内。 [AI 规格](specs/poker-ai/spec.md) · [牌局规则](specs/holdem-engine/spec.md)
 
-首版适配器用 `fetch` 发送非流式 `POST {baseUrl}/chat/completions`，使用 `model` 和 `messages` 传入观察数据和动作格式，从 `choices[0].message.content` 读取 JSON。响应形如 `{"action":"raise","to":120}` 或 `{"action":"check"}`。模型适配器校验响应结构，引擎校验动作在本轮是否可用。 [Chat Completions API](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
+首版适配器用 `fetch` 发送无状态的非流式 `POST {baseUrl}/chat/completions`，使用 `model` 和 `messages` 传入观察数据和动作格式，从 `choices[0].message.content` 读取 JSON。响应形如 `{"action":"raise","to":120}` 或 `{"action":"check"}`，也可包在单个 Markdown JSON 代码块中。模型适配器校验响应结构，引擎校验动作在本轮是否可用。 [Chat Completions API](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
 
-启动时读取可选的本地 JSON 配置。每个模型条目包含 `name`、`baseUrl`、`model`、可选的 `apiKeyEnv` 和可选的 `timeoutMs`。界面按座位选择配置，激活时才解析对应凭据。`baseUrl` 包含服务所需的 API 路径前缀，例如 `https://api.openai.com/v1`。地址接受 HTTP(S)，禁止内嵌凭据和自动跟随重定向。认证使用对应环境变量提供的 Bearer 密钥。`timeoutMs` 是独立的正整数毫秒配置，省略时使用 15,000 毫秒默认值。
+启动时读取可选的本地 `models.json`，也可通过 `ACEACE_MODELS_FILE` 指定。每个模型条目包含唯一的 `id`、`name`、`baseUrl`、`model`、可选的 `apiKeyEnv` 和可选的 `timeoutMs`。界面按座位选择配置，激活时才解析对应凭据。`baseUrl` 包含服务所需的 API 路径前缀，例如 `https://api.openai.com/v1`。地址接受 HTTP(S)，禁止内嵌凭据和自动跟随重定向。认证使用对应环境变量提供的 Bearer 密钥。`timeoutMs` 是独立的正整数毫秒配置，省略时使用 15,000 毫秒默认值。
 
 控制器在动作提交成功时记录来源。正常模型响应记为模型决策，失败分为非法动作、响应解析失败、请求超时和服务异常。失败记录与实际提交的系统兜底动作通过同一回合关联，便于从行动历史区分模型主动弃牌和系统兜底弃牌。控制器记录结构化分类，模型原文和凭据留在适配器边界内。
 
 ### 回合调度与取消
 
-控制器同一时间只接纳一个决策，用比赛、本手及行动版本标识提交目标，并为每次请求生成独立令牌。模型时限按当前座位配置，从发起请求计到响应解析结束。超时或失败只执行一次规格定义的兜底动作。暂停或退出时取消计时器和当前请求，并清除请求令牌，避免迟到响应写入。继续和单步从当前牌局状态生成新请求。控制器用可取消的定时器掌握自动播放的动作间隔和结算停留时间。暂停后保留已提交的规则结果，单步独立于自动播放。
+控制器同一时间只接纳一个决策，用比赛、本手及行动版本标识提交目标，并为每次请求生成独立令牌。模型时限按当前座位配置，从发起请求计到响应解析结束。独立的截止定时器负责超时结算，应对 Agent 忽略取消信号的情况。超时或失败只执行一次规格定义的兜底动作。暂停、退出或返回大厅确认时取消计时器和当前请求，并清除请求令牌，避免迟到响应写入。继续和单步从当前牌局状态生成新请求。控制器在展示批次确认后启动可取消的自动播放定时器。暂停后保留已提交的规则结果，单步独立于自动播放。
 
 AI 对战的最大手数由开赛设置传入控制器。每手完成筹码结算后累加计数，达到上限便保留最后一手的结果，并结束后续调度。模型调用次数和比赛时长可在后续作为额外终止条件评估。
 

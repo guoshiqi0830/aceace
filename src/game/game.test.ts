@@ -6,6 +6,8 @@ import { GameController, type TurnIdentity } from "./controller"
 import { applyVisibleEvent, TablePresentation } from "./presentation"
 import { observePlayer, projectEvents, projectTable, type PlayerObservation, type TableView } from "./views"
 
+const humanView = { kind: "player", seatId: "human" } as const
+
 const acesDeck = ordered("Kh", "As", "Kd", "Ad", "8c", "2h", "3d", "7s", "8d", "9s", "9h", "Tc")
 const tieDeck = ordered("2h", "3s", "4c", "5d", "6d", "Ts", "Js", "Qs", "7d", "Ks", "8d", "As")
 
@@ -33,7 +35,7 @@ class FakeAgent implements PlayerAgent {
 }
 
 function controller(agent: PlayerAgent, createEngine = () => engine()) {
-  return new GameController({ createEngine, humanSeat: "human", bot: agent })
+  return new GameController({ createEngine, seats: [{ type: "human", seatId: "human", name: "You" }, { type: "agent", seatId: "bot", name: "Vela", agent, timeoutMs: 15_000 }] })
 }
 
 function turn(game: GameController): TurnIdentity {
@@ -53,16 +55,16 @@ describe("player views and local bot", () => {
     const table = engine()
     table.startHand()
     const human = table.getSnapshot()
-    expect(projectTable(human, "human", []).players.map(({ cards }) => cards)).toEqual([["As", "Ad"], [null, null]])
+    expect(projectTable(human, humanView, []).players.map(({ cards }) => cards)).toEqual([["As", "Ad"], [null, null]])
     expect(observePlayer(human, "bot", [])).toBeNull()
     const call = act(table, { type: "call" })
-    const history = projectEvents(call.events, "human", "preflop").filter((event) => event.type === "action-taken")
+    const history = projectEvents(call.events, humanView, "preflop").filter((event) => event.type === "action-taken")
     const bot = observePlayer(call.snapshot, "bot", history)!
     expect(bot).toMatchObject({ seatId: "bot", dealerSeat: "human", street: "preflop", toCall: 0, pot: 20, history })
     expect(bot.holeCards).toEqual(["Kh", "Kd"])
     expect(bot.players[0]).toEqual({ seatId: "human", stack: 990, contribution: 10, streetContribution: 10 })
     expect(JSON.stringify(bot)).not.toMatch(/As|Ad|deck|random/)
-    expect(projectTable(call.snapshot, "human", []).hand?.legalActions).toEqual([])
+    expect(projectTable(call.snapshot, humanView, []).hand?.legalActions).toEqual([])
     const cards = bot.holeCards as Card[]
     cards.push("Ac")
     expect(table.getSnapshot().players[1].holeCards).toEqual(["Kh", "Kd"])
@@ -72,24 +74,24 @@ describe("player views and local bot", () => {
     const table = engine(3, 3)
     const started = table.startHand()
     if (!started.ok) throw new Error(started.reason)
-    const events = projectEvents(started.events, "human", "preflop")
+    const events = projectEvents(started.events, humanView, "preflop")
     const deal = events.find((event) => event.type === "hole-cards-dealt")!
     const reveal = events.find((event) => event.type === "hole-cards-revealed")!
     expect(events.indexOf(deal)).toBeLessThan(events.indexOf(reveal))
     expect(deal.hands[1].cards).toEqual([null, null])
     expect(JSON.stringify(events.slice(0, events.indexOf(reveal)))).not.toMatch(/Kh|Kd/)
     expect(reveal.hands[1].cards).toEqual(["Kh", "Kd"])
-    expect(projectTable(started.snapshot, "human", []).players[1].cards).toEqual(["Kh", "Kd"])
+    expect(projectTable(started.snapshot, humanView, []).players[1].cards).toEqual(["Kh", "Kd"])
   })
 
   test("a fold leaves opponent cards hidden in the queue and settled table", () => {
     const table = engine()
     const started = table.startHand()
     const folded = act(table, { type: "fold" })
-    const events = projectEvents([...started.events, ...folded.events], "human", "preflop")
+    const events = projectEvents([...started.events, ...folded.events], humanView, "preflop")
     expect(events.some(({ type }) => type === "hole-cards-revealed")).toBe(false)
     expect(JSON.stringify(events)).not.toMatch(/Kh|Kd/)
-    expect(projectTable(folded.snapshot, "human", []).players[1].cards).toEqual([null, null])
+    expect(projectTable(folded.snapshot, humanView, []).players[1].cards).toEqual([null, null])
   })
 
   test("seeded decisions check, fold, call, bet and raise within engine bounds", async () => {
@@ -226,7 +228,7 @@ describe("controller and presentation", () => {
       if (state.phase === "player") {
         expect(game.submitPlayer(turn(game), { type: step === 0 ? "call" : "check" })).toBe(true)
       } else {
-        expect(state.phase).toBe("bot")
+        expect(state.phase).toBe("agent")
         bot.requests.at(-1)!.reply({ type: "check" })
         await Promise.resolve()
       }
@@ -244,11 +246,11 @@ describe("controller and presentation", () => {
 
   test("replays chips, then resets the street contribution and shows the flop", async () => {
     const table = engine()
-    const initial = projectTable(table.getSnapshot(), "human", [])
+    const initial = projectTable(table.getSnapshot(), humanView, [])
     const started = table.startHand()
     const raise = act(table, { type: "raise", to: 20 })
     const called = act(table, { type: "call" })
-    const events = projectEvents([...started.events, ...raise.events, ...called.events], "human", "preflop")
+    const events = projectEvents([...started.events, ...raise.events, ...called.events], humanView, "preflop")
     const boardIndex = events.findIndex(({ type }) => type === "board-revealed")
     const accumulated = events.slice(0, boardIndex).reduce(applyVisibleEvent, initial)
     expect(accumulated.players.map(({ stack, streetContribution }) => [stack, streetContribution])).toEqual([[980, 20], [980, 20]])
@@ -260,17 +262,17 @@ describe("controller and presentation", () => {
     const finished = await new Promise<TableView>((resolve) => {
       let view = initial
       const presentation = new TablePresentation((next) => { view = next }, () => resolve(view))
-      presentation.play({ before: initial, after: projectTable(called.snapshot, "human", flop.history), events, batchId: 1, matchId: 1 }, async () => {})
+      presentation.play({ before: initial, after: projectTable(called.snapshot, humanView, flop.history), events, batchId: 1, matchId: 1 }, async () => {})
     })
-    expect(finished).toEqual(projectTable(called.snapshot, "human", flop.history))
+    expect(finished).toEqual(projectTable(called.snapshot, humanView, flop.history))
   })
 
   test("settlement replay tables cards, runs out the board and splits the pot in order", () => {
     const table = engine(3, 3, tieDeck)
-    const initial = projectTable(table.getSnapshot(), "human", [])
+    const initial = projectTable(table.getSnapshot(), humanView, [])
     const transition = table.startHand()
     if (!transition.ok) throw new Error(transition.reason)
-    const events = projectEvents(transition.events, "human", "preflop")
+    const events = projectEvents(transition.events, humanView, "preflop")
     expect(events.slice(3).map(({ type }) => type)).toEqual([
       "hole-cards-dealt", "hole-cards-revealed", "board-revealed", "board-revealed", "board-revealed", "hand-settled",
     ])
@@ -280,7 +282,7 @@ describe("controller and presentation", () => {
       if (event.type === "hole-cards-dealt") expect(view.players[1].cards).toEqual([null, null])
       if (event.type === "hole-cards-revealed") expect(view.players[1].cards).toEqual(["2h", "4c"])
     }
-    expect(view).toEqual(projectTable(transition.snapshot, "human", []))
+    expect(view).toEqual(projectTable(transition.snapshot, humanView, []))
     expect(view.hand?.result?.winners).toEqual(["human", "bot"])
   })
 

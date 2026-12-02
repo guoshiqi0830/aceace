@@ -1,8 +1,10 @@
 import type { Action, ActionInput, HoldemEngine, SeatId, Submission, Transition } from "../holdem/engine"
-import type { PlayerAgent } from "./bot"
-import { observePlayer, projectEvents, projectTable, type PlayerObservation, type TableView, type VisibleGameEvent } from "./views"
+import { AgentError, isTimeoutMs, type AgentDecision, type DecisionFailure, type PlayerAgent, type TokenUsage } from "./agent"
+import { observePlayer, projectEvents, projectTable, type PlayerObservation, type TableView, type Viewpoint, type VisibleGameEvent } from "./views"
 
-export type GamePhase = "ready" | "presenting" | "player" | "bot" | "settling" | "between-hands" | "match-ended" | "exited"
+export type GamePhase = "ready" | "presenting" | "player" | "agent" | "settling" | "between-hands" | "match-ended" | "exited"
+export type Playback = "manual" | "playing" | "paused" | "stepping"
+export type EndReason = "bust" | "hand-limit"
 
 export interface TurnIdentity extends Omit<Submission, "action"> {
   readonly matchId: number
@@ -19,23 +21,75 @@ export interface PresentationBatch extends BatchIdentity {
   readonly events: readonly VisibleGameEvent[]
 }
 
+export interface SeatLabel {
+  readonly seatId: SeatId
+  readonly name: string
+  readonly type: "human" | "agent"
+  readonly modelId?: string
+}
+
+export type SeatController = Pick<SeatLabel, "seatId" | "name"> & (
+  | { readonly type: "human" }
+  | { readonly type: "agent"; readonly agent: PlayerAgent; readonly timeoutMs: number; readonly modelId?: string }
+)
+
+type AgentSeat = Extract<SeatController, { type: "agent" }>
+
+export interface DecisionRecord extends TurnIdentity {
+  readonly source: "human" | "agent" | "fallback"
+  readonly action: Action | null
+  readonly requestId?: number
+  readonly modelId?: string
+  readonly elapsedMs?: number
+  readonly failure?: DecisionFailure
+  readonly usage?: TokenUsage
+}
+
 export interface GameState {
   readonly matchId: number
   readonly phase: GamePhase
   readonly table: TableView | null
   readonly batch: PresentationBatch | null
+  readonly viewpoint: Viewpoint
+  readonly seats: readonly SeatLabel[]
+  readonly playback: Playback
+  readonly thinking: boolean
+  readonly confirmLobby: boolean
+  readonly completedHands: number
+  readonly maxHands: number | null
+  readonly endReason: EndReason | null
+  readonly decisions: readonly DecisionRecord[]
+}
+
+export interface GameClock {
+  now(): number
+  after(milliseconds: number, callback: () => void): () => void
 }
 
 interface GameOptions {
   readonly createEngine: () => HoldemEngine
-  readonly humanSeat: SeatId
-  readonly bot: PlayerAgent
+  readonly seats: readonly [SeatController, SeatController]
+  readonly maxHands?: number | null
+  readonly clock?: GameClock
+  readonly actionDelayMs?: number
+  readonly handDelayMs?: number
 }
 
 interface PendingDecision {
   readonly id: number
   readonly turn: TurnIdentity
+  readonly seat: AgentSeat
   readonly abort: AbortController
+  readonly started: number
+  clearDeadline: () => void
+}
+
+const realClock: GameClock = {
+  now: () => performance.now(),
+  after: (milliseconds, callback) => {
+    const timer = setTimeout(callback, milliseconds)
+    return () => clearTimeout(timer)
+  },
 }
 
 function identifyTurn(table: TableView, matchId: number): TurnIdentity | null {
@@ -49,15 +103,39 @@ function sameTurn(left: TurnIdentity, right: TurnIdentity | null): boolean {
     && left.actionVersion === right.actionVersion && left.seatId === right.seatId
 }
 
+let lastMatchId = 0
+
 export class GameController {
   readonly #listeners = new Set<(state: GameState) => void>()
-  #state: GameState = { matchId: 0, phase: "ready", table: null, batch: null }
+  readonly #clock: GameClock
+  #state: GameState
   #engine: HoldemEngine | null = null
   #pending: PendingDecision | null = null
+  #scheduled: { matchId: number; cancel: () => void } | null = null
   #batchId = 0
   #requestId = 0
 
-  constructor(private readonly options: GameOptions) {}
+  constructor(private readonly options: GameOptions) {
+    const humans = options.seats.filter(({ type }) => type === "human")
+    if (options.seats.length !== 2 || new Set(options.seats.map(({ seatId }) => seatId)).size !== 2 || humans.length > 1) {
+      throw new Error("Configure two distinct seats with at most one human")
+    }
+    const maxHands = options.maxHands ?? null
+    if (maxHands !== null && (!Number.isSafeInteger(maxHands) || maxHands < 1)) throw new RangeError("Invalid maximum hands")
+    for (const seat of options.seats) {
+      if (seat.type === "agent" && !isTimeoutMs(seat.timeoutMs)) {
+        throw new RangeError("Invalid agent timeout")
+      }
+    }
+    this.#clock = options.clock ?? realClock
+    this.#state = {
+      matchId: 0, phase: "ready", table: null, batch: null,
+      viewpoint: humans.length ? { kind: "player", seatId: humans[0].seatId } : { kind: "spectator" },
+      seats: options.seats.map((seat) => ({ seatId: seat.seatId, name: seat.name, type: seat.type, modelId: seat.type === "agent" ? seat.modelId : undefined })),
+      playback: humans.length ? "manual" : "playing", thinking: false, confirmLobby: false,
+      completedHands: 0, maxHands, endReason: null, decisions: [],
+    }
+  }
 
   getState(): GameState {
     return structuredClone(this.#state)
@@ -73,39 +151,73 @@ export class GameController {
     if (this.#state.phase !== "ready") return false
     const engine = this.options.createEngine()
     const initial = engine.getSnapshot()
-    if (!initial.players.some(({ seatId }) => seatId === this.options.humanSeat)) {
-      throw new Error("The player's seat must be part of the match")
+    if (!initial.players.every(({ seatId }) => this.options.seats.some((seat) => seat.seatId === seatId))) {
+      throw new Error("Configured seats must match engine seats")
     }
     const first = engine.startHand()
     if (!first.ok) return false
     this.#engine = engine
-    return this.#publishTransition(first, projectTable(initial, this.options.humanSeat, []), this.#state.matchId + 1)
+    this.#state = {
+      ...this.#state, matchId: ++lastMatchId, completedHands: 0, endReason: null, decisions: [],
+      playback: this.#state.viewpoint.kind === "player" ? "manual" : "playing",
+    }
+    return this.#publishTransition(first, projectTable(initial, this.#state.viewpoint, []))
   }
 
   nextHand(): boolean {
-    const { phase, table, matchId } = this.#state
-    if (phase !== "between-hands" || !table || !this.#engine) return false
-    return this.#publishTransition(this.#engine.startHand(), table, matchId)
+    if (this.#state.playback !== "manual" || this.#state.confirmLobby) return false
+    return this.#startNextHand()
   }
 
   submitPlayer(turn: TurnIdentity, action: ActionInput): boolean {
-    const { phase, table, matchId } = this.#state
-    if (phase !== "player" || !table || !this.#engine || turn.seatId !== this.options.humanSeat
-      || !sameTurn(turn, identifyTurn(table, matchId))) return false
-    return this.#publishTransition(this.#engine.submit({ ...turn, action }), table, matchId)
+    const { phase, table, matchId, viewpoint, confirmLobby } = this.#state
+    if (phase !== "player" || confirmLobby || !table || !this.#engine || viewpoint.kind !== "player"
+      || turn.seatId !== viewpoint.seatId || !sameTurn(turn, identifyTurn(table, matchId))) return false
+    return this.#publishTransition(this.#engine.submit({ ...turn, action }), table, { ...turn, source: "human" })
   }
 
   completePresentation(identity: BatchIdentity): boolean {
-    const { batch, table, matchId } = this.#state
+    const { batch, table, matchId, viewpoint, playback, endReason } = this.#state
     if (!batch || !table || identity.matchId !== matchId || identity.batchId !== batch.batchId) return false
     const turn = identifyTurn(table, matchId)
-    const phase = table.winner !== null ? "match-ended"
-      : !turn ? "between-hands" : turn.seatId === this.options.humanSeat ? "player" : "bot"
-    this.#publish({ matchId, table, batch: null, phase })
-    if (phase === "bot" && turn && this.#state.phase === "bot" && this.#state.matchId === matchId) {
-      this.#requestBot(turn)
-    }
+    const phase = endReason !== null ? "match-ended" : !turn ? "between-hands"
+      : viewpoint.kind === "player" && turn.seatId === viewpoint.seatId ? "player" : "agent"
+    this.#publish({ ...this.#state, phase, batch: null, playback: playback === "stepping" ? "paused" : playback })
+    this.#queueProgress()
     return true
+  }
+
+  pause(): boolean {
+    if (!this.#canControlPlayback() || this.#state.playback === "paused") return false
+    this.#publish({ ...this.#stopProgress(), playback: "paused" })
+    return true
+  }
+
+  resume(): boolean {
+    if (!this.#canControlPlayback() || this.#state.playback !== "paused") return false
+    this.#publish({ ...this.#state, playback: "playing" })
+    this.#queueProgress()
+    return true
+  }
+
+  step(): boolean {
+    if (!this.#canControlPlayback() || this.#state.playback !== "paused" || !this.#canProgress()) return false
+    this.#publish({ ...this.#state, playback: "stepping" })
+    this.#queueProgress()
+    return true
+  }
+
+  requestLobby(): void {
+    if (this.#state.phase === "match-ended") this.leaveMatch()
+    else if (this.#state.table && !this.#state.confirmLobby) {
+      this.#publish({ ...this.#stopProgress(), confirmLobby: true })
+    }
+  }
+
+  dismissLobby(): void {
+    if (!this.#state.confirmLobby) return
+    this.#publish({ ...this.#state, confirmLobby: false })
+    this.#queueProgress()
   }
 
   leaveMatch(): void {
@@ -116,24 +228,98 @@ export class GameController {
     this.#close("exited")
   }
 
-  #close(phase: "ready" | "exited") {
-    const pending = this.#pending
-    this.#pending = null
-    this.#engine = null
-    this.#publish({ matchId: this.#state.matchId, phase, table: null, batch: null })
-    pending?.abort.abort()
+  #canControlPlayback(): boolean {
+    const { phase, playback, confirmLobby } = this.#state
+    return playback !== "manual" && !confirmLobby && phase !== "ready" && phase !== "exited" && phase !== "match-ended"
   }
 
-  #publishTransition(transition: Transition, before: TableView, matchId: number): boolean {
-    if (!transition.ok) return false
-    const events = projectEvents(transition.events, this.options.humanSeat, before.hand?.street ?? "preflop")
-    const history = transition.snapshot.hand?.id === before.hand?.id ? [...before.history] : []
-    for (const event of events) {
-      if (event.type === "action-taken") history.push(event)
+  #canProgress(): boolean {
+    const { phase, batch, confirmLobby, endReason } = this.#state
+    return !batch && !confirmLobby && !this.#pending && !endReason && (phase === "agent" || phase === "between-hands")
+  }
+
+  #startNextHand(): boolean {
+    const { phase, table, endReason } = this.#state
+    if (phase !== "between-hands" || !table || !this.#engine || endReason) return false
+    return this.#publishTransition(this.#engine.startHand(), table)
+  }
+
+  #queueProgress(): void {
+    if (!this.#canProgress() || this.#scheduled) return
+    const { phase, playback } = this.#state
+    if (playback === "paused" || (playback === "manual" && phase === "between-hands")) return
+    if (playback !== "playing") {
+      this.#advance()
+      return
     }
-    const table = projectTable(transition.snapshot, this.options.humanSeat, history)
+    const delay = phase === "between-hands" ? this.options.handDelayMs ?? 1200 : this.options.actionDelayMs ?? 280
+    const task = { matchId: this.#state.matchId, cancel: () => {} }
+    this.#scheduled = task
+    task.cancel = this.#clock.after(delay, () => {
+      if (this.#scheduled !== task || task.matchId !== this.#state.matchId) return
+      this.#scheduled = null
+      this.#advance()
+    })
+  }
+
+  #advance(): void {
+    if (!this.#canProgress() || this.#state.playback === "paused" || !this.#engine || !this.#state.table) return
+    const { phase, table, matchId } = this.#state
+    if (phase === "between-hands") {
+      this.#startNextHand()
+      return
+    }
+    const turn = identifyTurn(table, matchId)
+    const seat = this.options.seats.find((seat) => seat.seatId === turn?.seatId)
+    if (!turn || seat?.type !== "agent") return
+    const observation = observePlayer(this.#engine.getSnapshot(), turn.seatId, table.history)
+    if (!observation) return
+    const request: PendingDecision = {
+      id: ++this.#requestId, turn, seat, abort: new AbortController(), started: this.#clock.now(), clearDeadline: () => {},
+    }
+    this.#pending = request
+    request.clearDeadline = this.#clock.after(seat.timeoutMs, () => this.#finishDecision(request, undefined, "timeout"))
+    this.#publish({ ...this.#state, thinking: true })
+    if (this.#pending === request) void this.#decide(request, observation)
+  }
+
+  #stopProgress(): GameState {
+    const scheduled = this.#scheduled
+    this.#scheduled = null
+    scheduled?.cancel()
+    const pending = this.#pending
+    this.#pending = null
+    if (!pending) return this.#state
+    pending.clearDeadline()
+    pending.abort.abort()
+    const cancelled = { ...this.#decisionInfo(pending), source: "agent", failure: "cancelled", action: null } as const
+    return { ...this.#state, thinking: false, decisions: [...this.#state.decisions, cancelled] }
+  }
+
+  #close(phase: "ready" | "exited") {
+    const stopped = this.#stopProgress()
+    this.#engine = null
+    this.#publish({ ...stopped, phase, table: null, batch: null, confirmLobby: false })
+  }
+
+  #publishTransition(transition: Transition, before: TableView, record?: Omit<DecisionRecord, "action">): boolean {
+    if (!transition.ok) return false
+    const { matchId, viewpoint, maxHands } = this.#state
+    const events = projectEvents(transition.events, viewpoint, before.hand?.street ?? "preflop")
+    const sameHand = transition.snapshot.hand?.id === before.hand?.id
+    const history = sameHand ? [...before.history] : []
+    const decisions = sameHand ? [...this.#state.decisions] : []
+    for (const event of events) {
+      if (event.type === "action-taken") {
+        history.push(event)
+        if (record) decisions.push({ ...record, action: event.action })
+      }
+    }
+    const completedHands = this.#state.completedHands + Number(events.some(({ type }) => type === "hand-settled"))
+    const endReason = transition.snapshot.winner !== null ? "bust" : maxHands !== null && completedHands >= maxHands ? "hand-limit" : null
+    const table = projectTable(transition.snapshot, viewpoint, history)
     const batch = { matchId, batchId: ++this.#batchId, before, after: table, events }
-    this.#publish({ matchId, table, batch, phase: table.hand?.result ? "settling" : "presenting" })
+    this.#publish({ ...this.#state, table, batch, completedHands, endReason, decisions, thinking: false, phase: table.hand?.result ? "settling" : "presenting" })
     return true
   }
 
@@ -145,30 +331,41 @@ export class GameController {
     }
   }
 
-  #requestBot(turn: TurnIdentity) {
-    if (this.#pending || !this.#engine || !this.#state.table) return
-    const observation = observePlayer(this.#engine.getSnapshot(), turn.seatId, this.#state.table.history)
-    if (!observation) return
-    const request = { id: ++this.#requestId, turn, abort: new AbortController() }
-    this.#pending = request
-    void this.#decide(request, observation)
+  async #decide(request: PendingDecision, observation: PlayerObservation) {
+    let decision: AgentDecision
+    try {
+      decision = await request.seat.agent.decide(observation, request.abort.signal)
+    } catch (error) {
+      this.#finishDecision(request, undefined, error instanceof AgentError ? error.kind : "provider-error", error instanceof AgentError ? error.usage : undefined)
+      return
+    }
+    this.#finishDecision(request, decision)
   }
 
-  async #decide(request: PendingDecision, observation: PlayerObservation) {
-    let action: Action | undefined
-    try {
-      action = await this.options.bot.decide(observation, request.abort.signal)
-    } catch {
-      // A live request with an invalid decision uses a passive legal fallback.
+  #decisionInfo(request: PendingDecision) {
+    return {
+      ...request.turn, requestId: request.id, modelId: request.seat.modelId,
+      elapsedMs: Math.max(0, Math.round(this.#clock.now() - request.started)),
     }
+  }
 
-    const { phase, table, matchId } = this.#state
-    if (this.#pending?.id !== request.id || request.abort.signal.aborted || phase !== "bot"
-      || !table || !this.#engine || !sameTurn(request.turn, identifyTurn(table, matchId))) return
-
+  #finishDecision(request: PendingDecision, decision?: AgentDecision, failure?: DecisionFailure, usage?: TokenUsage) {
+    const { phase, table, matchId, confirmLobby } = this.#state
+    if (this.#pending !== request || confirmLobby || phase !== "agent" || !table || !this.#engine
+      || !sameTurn(request.turn, identifyTurn(table, matchId))) return
     this.#pending = null
-    if (action && this.#publishTransition(this.#engine.submit({ ...request.turn, action }), table, matchId)) return
-    const fallback: Action = { type: observation.legalActions.some(({ type }) => type === "check") ? "check" : "fold" }
-    this.#publishTransition(this.#engine.submit({ ...request.turn, action: fallback }), table, matchId)
+    request.clearDeadline()
+    if (failure === "timeout" || this.#clock.now() - request.started >= request.seat.timeoutMs) {
+      failure = "timeout"
+      decision = undefined
+      usage = undefined
+      request.abort.abort()
+    }
+    const info = { ...this.#decisionInfo(request), usage: decision?.usage ?? usage }
+    if (decision && this.#publishTransition(this.#engine.submit({ ...request.turn, action: decision }), table, { ...info, source: "agent" })) return
+
+    const legal = this.#engine.getSnapshot().hand?.legalActions ?? []
+    const fallback: Action = { type: legal.some(({ type }) => type === "check") ? "check" : "fold" }
+    this.#publishTransition(this.#engine.submit({ ...request.turn, action: fallback }), table, { ...info, source: "fallback", failure: failure ?? "illegal-action" })
   }
 }

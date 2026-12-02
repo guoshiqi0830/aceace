@@ -1,0 +1,90 @@
+import { readFile } from "node:fs/promises"
+import { DEFAULT_TIMEOUT_MS, isTimeoutMs } from "./agent"
+
+export interface ModelConfig {
+  readonly id: string
+  readonly name: string
+  readonly baseUrl: string
+  readonly model: string
+  readonly apiKeyEnv?: string
+  readonly timeoutMs: number
+}
+
+export interface ModelCatalog {
+  readonly models: readonly ModelConfig[]
+  readonly issues: readonly string[]
+}
+
+export const DEFAULT_MODEL_FILE = "models.json"
+
+function object(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
+function safeText(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0 && !/[\x00-\x1f\x7f-\x9f]/.test(value)
+}
+
+function validId(value: unknown): value is string {
+  return typeof value === "string" && /^[\w][\w.-]*$/.test(value)
+}
+
+function parseModel(value: unknown): ModelConfig | string {
+  if (!object(value) || !validId(value.id)) return "invalid ID"
+  if (!safeText(value.name) || !safeText(value.model)) return "invalid name or model"
+  const timeoutMs = value.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : value.timeoutMs
+  if (!isTimeoutMs(timeoutMs)) return "invalid timeoutMs"
+  const apiKeyEnv = value.apiKeyEnv
+  if (apiKeyEnv !== undefined && (typeof apiKeyEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(apiKeyEnv))) {
+    return "invalid apiKeyEnv"
+  }
+  if (!safeText(value.baseUrl) || !/^https?:\/\//i.test(value.baseUrl.trim())) return "invalid baseUrl"
+  let url: URL
+  try {
+    url = new URL(value.baseUrl.trim())
+  } catch {
+    return "invalid baseUrl"
+  }
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password || url.search || url.hash) return "invalid baseUrl"
+  return { id: value.id, name: value.name.trim(), model: value.model.trim(), baseUrl: url.href.replace(/\/+$/, ""), apiKeyEnv, timeoutMs }
+}
+
+export function parseModelCatalog(content: string): ModelCatalog {
+  let config: unknown
+  try {
+    config = JSON.parse(content)
+  } catch {
+    return { models: [], issues: ["Model file contains invalid JSON"] }
+  }
+  if (!object(config) || !Array.isArray(config.models)) return { models: [], issues: ["Model file must contain a models array"] }
+
+  const ids = new Map<string, number>()
+  for (const value of config.models) {
+    if (object(value) && validId(value.id)) ids.set(value.id, (ids.get(value.id) ?? 0) + 1)
+  }
+  const models: ModelConfig[] = []
+  const issues: string[] = []
+  for (const [index, value] of config.models.entries()) {
+    const duplicate = object(value) && validId(value.id) && (ids.get(value.id) ?? 0) > 1
+    const model = duplicate ? "duplicate ID" : parseModel(value)
+    if (typeof model === "string") issues.push(`Model entry ${index + 1}: ${model}`)
+    else models.push(model)
+  }
+  return { models, issues }
+}
+
+export async function loadModelCatalog(path = process.env.ACEACE_MODELS_FILE || DEFAULT_MODEL_FILE): Promise<ModelCatalog> {
+  try {
+    return parseModelCatalog(await readFile(path, "utf8"))
+  } catch (error) {
+    const missing = object(error) && error.code === "ENOENT"
+    return { models: [], issues: missing ? [] : ["Could not read model file"] }
+  }
+}
+
+export function resolveModelKey(model: ModelConfig, readEnv = (name: string) => process.env[name]): string | undefined {
+  if (model.apiKeyEnv === undefined) return undefined
+  const key = readEnv(model.apiKeyEnv)?.trim()
+  if (!key || !/^[!-~]+$/.test(key)) throw new Error(`Set ${model.apiKeyEnv} before selecting this model`)
+  return key
+}

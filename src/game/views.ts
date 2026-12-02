@@ -6,6 +6,8 @@ type Hand = NonNullable<MatchSnapshot["hand"]>
 type PublicPlayer = Pick<Player, "seatId" | "stack" | "contribution" | "streetContribution">
 type BlindInfo = MatchSnapshot["blinds"]
 
+export type Viewpoint = { readonly kind: "player"; readonly seatId: SeatId } | { readonly kind: "spectator" }
+
 export type PublicAction = Extract<GameEvent, { type: "action-taken" }> & { readonly street: Street }
 
 export type VisibleGameEvent = Exclude<GameEvent, { type: "hole-cards-dealt" | "action-taken" }>
@@ -61,8 +63,9 @@ export function observePlayer(snapshot: MatchSnapshot, seatId: SeatId, history: 
   })
 }
 
-export function projectTable(snapshot: MatchSnapshot, viewer: SeatId, history: readonly PublicAction[]): TableView {
+export function projectTable(snapshot: MatchSnapshot, viewpoint: Viewpoint, history: readonly PublicAction[]): TableView {
   const { hand } = snapshot
+  const viewer = viewpoint.kind === "player" ? viewpoint.seatId : null
   return structuredClone({
     blinds: snapshot.blinds,
     winner: snapshot.winner,
@@ -80,7 +83,8 @@ export function projectTable(snapshot: MatchSnapshot, viewer: SeatId, history: r
   })
 }
 
-export function projectEvents(events: readonly GameEvent[], viewer: SeatId, initialStreet: Street): VisibleGameEvent[] {
+export function projectEvents(events: readonly GameEvent[], viewpoint: Viewpoint, initialStreet: Street): VisibleGameEvent[] {
+  const viewer = viewpoint.kind === "player" ? viewpoint.seatId : null
   let street = initialStreet
   return events.map((event) => {
     switch (event.type) {

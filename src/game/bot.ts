@@ -1,10 +1,9 @@
 import { bestFive, evaluateFive, type HandValue } from "../holdem/cards"
 import type { Action } from "../holdem/engine"
+import type { PlayerAgent } from "./agent"
 import type { PlayerObservation } from "./views"
 
-export interface PlayerAgent {
-  decide(observation: PlayerObservation, signal: AbortSignal): Promise<Action>
-}
+export type { PlayerAgent } from "./agent"
 
 const postflopStrength: Record<HandValue["category"], number> = {
   "high-card": 0.16,
