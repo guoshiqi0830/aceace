@@ -10,6 +10,7 @@ import { extend, useRenderer } from "@opentui/solid"
 import { createEffect, createSignal, onCleanup, type Accessor } from "solid-js"
 import type { Card } from "./holdem/cards"
 import type { TableView, VisibleGameEvent } from "./game/views"
+import { colors } from "./table-theme"
 
 type Chip = { readonly seat: number; readonly amount: number }
 type MotionEffect =
@@ -97,9 +98,9 @@ export function useTableMotion(enabled: Accessor<boolean>, waiting: Accessor<boo
   return { frame, dots, play }
 }
 
-const cardInk = RGBA.fromHex("#B0C2B8")
-const cardBack = RGBA.fromHex("#356253")
-const chipInk = RGBA.fromHex("#F1CD82")
+const cardInk = RGBA.fromHex(colors.muted)
+const cardBack = RGBA.fromHex(colors.back)
+const chipInk = RGBA.fromHex(colors.gold)
 
 class TableMotion extends Renderable {
   private current: MotionFrame | null = null

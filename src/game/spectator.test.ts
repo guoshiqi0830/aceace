@@ -4,7 +4,7 @@ import { standardDeck, type Card } from "../holdem/cards"
 import { AgentError, type PlayerAgent } from "./agent"
 import { LocalBot } from "./bot"
 import { GameController, type GameClock } from "./controller"
-import { applyVisibleEvent, TablePresentation } from "./presentation"
+import { applyVisibleEvent, latestVisibleDecision, TablePresentation } from "./presentation"
 import type { PlayerObservation } from "./views"
 
 class Clock implements GameClock {
@@ -168,6 +168,46 @@ test("a single step executes one action or starts one hand, including all-in run
   expect(controller.getState()).toMatchObject({ playback: "paused", completedHands: 2, table: { hand: { id: 2 } } })
 })
 
+test("a small viewport cancels the request and enlargement requires explicit resume", async () => {
+  const first = new DeferredAgent()
+  const { controller, clock } = game(first, new DeferredAgent())
+  controller.startMatch()
+  present(controller)
+  clock.tick(5)
+  const hand = controller.getState().table?.hand
+  controller.setViewportAvailable(false)
+  expect(first.calls[0].signal.aborted).toBe(true)
+  expect(controller.getState()).toMatchObject({ playback: "paused", thinking: false })
+  expect(controller.resume()).toBe(false)
+  expect(controller.step()).toBe(false)
+  first.calls[0].reply({ type: "fold" })
+  await Promise.resolve()
+  expect(controller.getState().table?.hand).toEqual(hand)
+  controller.setViewportAvailable(true)
+  clock.tick(100)
+  expect(first.calls).toHaveLength(1)
+  expect(controller.resume()).toBe(true)
+  expect(controller.resume()).toBe(false)
+  clock.tick(5)
+  expect(first.calls).toHaveLength(2)
+  expect(first.calls[1].observation).toEqual(first.calls[0].observation)
+  controller.exit()
+})
+
+test("shrinking during confirmation cancels autoplay even after the dialog closes", () => {
+  const first = new DeferredAgent()
+  const { controller, clock } = game(first, new DeferredAgent())
+  controller.startMatch()
+  present(controller)
+  controller.requestLobby()
+  controller.setViewportAvailable(false)
+  controller.setViewportAvailable(true)
+  controller.dismissLobby()
+  clock.tick(100)
+  expect(controller.getState()).toMatchObject({ playback: "paused", confirmLobby: false })
+  expect(first.calls).toHaveLength(0)
+})
+
 test("per-seat deadlines cover an agent that never returns and reject late results", async () => {
   const first = new DeferredAgent()
   const second = new DeferredAgent()
@@ -262,6 +302,28 @@ test("fold animation frames retain the pot until the refund and award actually a
   const finished = applyVisibleEvent(refunded, batch.events[2])
   expect(finished.players.map(({ stack, cards }) => [stack, cards])).toEqual([[1010, [null, null]], [990, [null, null]]])
   expect(finished).toEqual(batch.after)
+  controller.exit()
+})
+
+test("a fallback replaces the displayed model decision only when its action becomes visible", async () => {
+  const first = new DeferredAgent()
+  const second = new DeferredAgent()
+  const { controller, clock } = game(first, second)
+  controller.startMatch()
+  present(controller)
+  clock.tick(5)
+  first.calls[0].reply({ type: "call" })
+  await Promise.resolve()
+  present(controller)
+  clock.tick(5)
+  second.calls[0].reply({ type: "raise", to: 3 })
+  await Promise.resolve()
+  const { batch, decisions } = controller.getState()
+  expect(decisions.at(-1)).toMatchObject({ seatId: "two", source: "fallback", failure: "illegal-action" })
+  expect(latestVisibleDecision(batch!.before.history, decisions)).toMatchObject({ seatId: "one", source: "agent" })
+  expect(batch!.events[0].type).toBe("action-taken")
+  const shown = applyVisibleEvent(batch!.before, batch!.events[0])
+  expect(latestVisibleDecision(shown.history, decisions)).toMatchObject({ seatId: "two", source: "fallback", action: { type: "check" } })
   controller.exit()
 })
 

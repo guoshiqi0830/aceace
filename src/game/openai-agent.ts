@@ -1,6 +1,6 @@
 import type { Action } from "../holdem/engine"
 import { AgentError, type AgentDecision, type PlayerAgent, type TokenUsage } from "./agent"
-import type { ModelConfig } from "./model-config"
+import { normalizeModelBaseUrl, type ModelConfig } from "./model-config"
 import type { PlayerObservation } from "./views"
 
 const prompt = "Play one turn of heads-up no-limit Texas Hold'em. Choose a legal action from legalActions. "
@@ -44,8 +44,8 @@ export class OpenAICompatibleAgent implements PlayerAgent {
   readonly #model: string
   readonly #apiKey?: string
 
-  constructor(config: Pick<ModelConfig, "baseUrl" | "model">, apiKey?: string) {
-    this.#endpoint = `${config.baseUrl.replace(/\/+$/, "")}/chat/completions`
+  constructor(config: Pick<ModelConfig, "baseUrl" | "model" | "allowInsecureHttp">, apiKey?: string) {
+    this.#endpoint = `${normalizeModelBaseUrl(config.baseUrl, config.allowInsecureHttp)}/chat/completions`
     this.#model = config.model
     this.#apiKey = apiKey
   }

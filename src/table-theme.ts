@@ -2,13 +2,15 @@ import type { DecisionRecord, SeatLabel } from "./game/controller"
 import type { LegalAction, SeatId } from "./holdem/engine"
 
 export const colors = {
-  background: "#111816", felt: "#183B31", panel: "#1E2926", border: "#4C665D",
-  ink: "#F1EBDD", muted: "#B0C2B8", gold: "#F1CD82", face: "#F0E6CC",
-  blackSuit: "#152620", redSuit: "#9E302B", back: "#356253", empty: "#234A3E", error: "#FFAA9E",
+  background: "#101A16", felt: "#193D2E", panel: "#17261E", border: "#3C5F4B",
+  ink: "#F6EDD9", muted: "#A3B7A9", dim: "#708F7D", gold: "#F3CC80", face: "#F3E8CE",
+  blackSuit: "#172820", redSuit: "#A62E38", back: "#315947", empty: "#204635", error: "#FFAA9E",
 }
 
 export const title = (word: string) => word[0].toUpperCase() + word.slice(1)
 export const seatName = (seats: readonly SeatLabel[], seatId: SeatId) => seats.find(seat => seat.seatId === seatId)?.name ?? seatId
+export const chips = (amount: number) => amount.toLocaleString("en-US")
+export const handRank = (category: string) => title(category.replaceAll("-", " "))
 
 export function actionLabel(action: LegalAction): string {
   if (action.type === "call" && "amount" in action) return `Call ${action.amount}`

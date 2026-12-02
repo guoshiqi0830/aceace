@@ -114,6 +114,7 @@ export class GameController {
   #scheduled: { matchId: number; cancel: () => void } | null = null
   #batchId = 0
   #requestId = 0
+  #viewportAvailable = true
 
   constructor(private readonly options: GameOptions) {
     const humans = options.seats.filter(({ type }) => type === "human")
@@ -159,7 +160,7 @@ export class GameController {
     this.#engine = engine
     this.#state = {
       ...this.#state, matchId: ++lastMatchId, completedHands: 0, endReason: null, decisions: [],
-      playback: this.#state.viewpoint.kind === "player" ? "manual" : "playing",
+      playback: this.#state.viewpoint.kind === "player" ? "manual" : this.#viewportAvailable ? "playing" : "paused",
     }
     return this.#publishTransition(first, projectTable(initial, this.#state.viewpoint, []))
   }
@@ -194,7 +195,7 @@ export class GameController {
   }
 
   resume(): boolean {
-    if (!this.#canControlPlayback() || this.#state.playback !== "paused") return false
+    if (!this.#viewportAvailable || !this.#canControlPlayback() || this.#state.playback !== "paused") return false
     this.#publish({ ...this.#state, playback: "playing" })
     this.#queueProgress()
     return true
@@ -205,6 +206,15 @@ export class GameController {
     this.#publish({ ...this.#state, playback: "stepping" })
     this.#queueProgress()
     return true
+  }
+
+  setViewportAvailable(available: boolean): void {
+    if (this.#viewportAvailable === available) return
+    this.#viewportAvailable = available
+    const { playback, phase } = this.#state
+    if (!available && this.#state.table && phase !== "match-ended" && (playback === "playing" || playback === "stepping")) {
+      this.#publish({ ...this.#stopProgress(), playback: "paused" })
+    }
   }
 
   requestLobby(): void {
@@ -234,8 +244,9 @@ export class GameController {
   }
 
   #canProgress(): boolean {
-    const { phase, batch, confirmLobby, endReason } = this.#state
-    return !batch && !confirmLobby && !this.#pending && !endReason && (phase === "agent" || phase === "between-hands")
+    const { phase, batch, confirmLobby, endReason, playback } = this.#state
+    return (this.#viewportAvailable || playback === "manual")
+      && !batch && !confirmLobby && !this.#pending && !endReason && (phase === "agent" || phase === "between-hands")
   }
 
   #startNextHand(): boolean {

@@ -1,5 +1,17 @@
-import type { PresentationBatch, BatchIdentity } from "./controller"
-import type { TableView, TablePlayer, VisibleGameEvent } from "./views"
+import type { PresentationBatch, BatchIdentity, DecisionRecord } from "./controller"
+import type { PublicAction, TableView, TablePlayer, VisibleGameEvent } from "./views"
+
+export function decisionForAction(entry: PublicAction, decisions: readonly DecisionRecord[]): DecisionRecord | undefined {
+  return decisions.find(record => record.action !== null && record.handId === entry.handId
+    && record.actionVersion === entry.actionVersion && record.seatId === entry.seatId)
+}
+
+export function latestVisibleDecision(history: readonly PublicAction[], decisions: readonly DecisionRecord[]): DecisionRecord | undefined {
+  for (let index = history.length - 1; index >= 0; index--) {
+    const record = decisionForAction(history[index], decisions)
+    if (record && record.source !== "human") return record
+  }
+}
 
 export function applyVisibleEvent(view: TableView, event: VisibleGameEvent): TableView {
   if (event.type === "hand-started") {

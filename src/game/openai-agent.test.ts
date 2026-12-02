@@ -86,6 +86,27 @@ describe("model catalog", () => {
     expect(parseModelCatalog("not json").models).toEqual([])
     expect(parseModelCatalog("{}").issues).toHaveLength(1)
   })
+
+  test("requires explicit opt-in for plain HTTP outside loopback", () => {
+    const remote = { ...model, baseUrl: "http://model.example.test/v1" }
+    const parsed = parseModelCatalog(JSON.stringify({ models: [
+      model,
+      { ...model, id: "hostname", baseUrl: "http://localhost:8000/v1" },
+      { ...model, id: "ipv4", baseUrl: "http://127.0.0.1:8000/v1" },
+      { ...model, id: "ipv6", baseUrl: "http://[::1]:8000/v1" },
+      { ...remote, id: "implicit" },
+      { ...remote, id: "disabled", allowInsecureHttp: false },
+      { ...remote, id: "string", allowInsecureHttp: "true" },
+      { ...remote, id: "enabled", allowInsecureHttp: true },
+      { ...remote, id: "lookalike", baseUrl: "http://localhost.example.test/v1" },
+    ] }))
+    expect(parsed.models.map(({ id }) => id)).toEqual(["first", "hostname", "ipv4", "ipv6", "enabled"])
+    expect(parsed.issues).toHaveLength(4)
+    expect(() => new OpenAICompatibleAgent(remote, "secret-key")).toThrow("non-loopback HTTP requires allowInsecureHttp")
+    expect(() => new OpenAICompatibleAgent({ ...remote, allowInsecureHttp: true })).not.toThrow()
+    expect(() => new OpenAICompatibleAgent({ ...remote, baseUrl: "http://user:secret-key@localhost" })).toThrow(/^invalid baseUrl$/)
+    expect(() => new OpenAICompatibleAgent({ ...model, baseUrl: "https://example.test/v1?" })).toThrow(/^invalid baseUrl$/)
+  })
 })
 
 describe("Chat Completions adapter", () => {

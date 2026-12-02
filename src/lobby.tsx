@@ -30,8 +30,12 @@ export function Lobby(props: {
   const [error, setError] = createSignal("")
 
   const fits = () => dimensions().width >= 42 && dimensions().height >= 18
+  const modelCount = () => props.catalog.models.length
   const rows = (): readonly Row[] => mode() === "human" ? ["mode", "second", "limit"] : ["mode", "first", "second", "limit"]
-  const visibleRows: readonly Row[] = ["mode", "first", "second", "limit"]
+  const menu = [
+    { mode: "human", label: "Play" },
+    { mode: "spectator", label: "Watch" },
+  ] as const
   const limit = () => mode() === "human" ? humanLimit() : spectatorLimit()
   const label = (index: number) => props.catalog.models[index - 1]?.name ?? "Local Bot"
   const modelId = (index: number) => props.catalog.models[index - 1]?.id ?? null
@@ -81,20 +85,38 @@ export function Lobby(props: {
   })
 
   return (
-    <box width="100%" height="100%" paddingX={1} backgroundColor={colors.background}>
+    <box width="100%" height="100%" paddingX={1} justifyContent="center" alignItems="center" backgroundColor={colors.background}>
       <Show when={fits()} fallback={<text fg={colors.gold}>AceAce · Enlarge pane · Esc exits</text>}>
-        <box flexGrow={1} justifyContent="center" alignItems="center" backgroundColor={colors.felt} border borderColor={colors.border}>
-          <text fg={colors.gold} attributes={TextAttributes.BOLD}>♠ AceAce</text>
-          <text fg={colors.ink}>Heads-up Hold’em · 1000 chips · 5/10</text>
-          <box width="100%" maxWidth={54} paddingX={1} marginTop={1} marginBottom={1}>
-            <For each={visibleRows}>
+        <box width="100%" maxWidth={62} paddingX={2} paddingY={dimensions().height >= 22 ? 2 : 0}
+          border borderStyle="rounded" borderColor={colors.border} backgroundColor={colors.felt}>
+          <box flexDirection="row" justifyContent="space-between" gap={1}>
+            <text fg={colors.gold} attributes={TextAttributes.BOLD}>♠  AceAce</text>
+            <text fg={colors.muted}>5 / 10</text>
+          </box>
+          <text fg={colors.ink}>Heads-up Hold’em</text>
+          <box flexDirection="row" gap={1} marginTop={1}>
+            <For each={menu}>
+              {(item) => (
+                <text fg={mode() === item.mode ? colors.blackSuit : colors.muted}
+                  bg={mode() === item.mode ? (focus() === "mode" ? colors.gold : colors.face) : colors.panel}
+                  attributes={TextAttributes.BOLD}>
+                  {`  ${item.label}  `}
+                </text>
+              )}
+            </For>
+          </box>
+          <box marginTop={1}>
+            <For each={rows().slice(1)}>
               {(row) => (
-                <box flexDirection="row" height={1} gap={1}>
-                  <text fg={focus() === row ? colors.gold : colors.muted} truncate>
-                    {`${focus() === row ? "▸" : " "} ${row === "mode" ? `Mode · ${mode() === "human" ? "Human vs AI" : "AI vs AI"}`
-                      : row === "first" ? `Seat 1 · ${mode() === "human" ? "You" : label(first())}` : row === "second" ? `Seat 2 · ${label(second())}` : "Max hands"}`}
+                <box flexDirection="row" height={1} gap={1} minWidth={0}>
+                  <text width={12} flexShrink={0} fg={focus() === row ? colors.gold : colors.muted}>
+                    {`${focus() === row ? "›" : " "} ${row === "limit" ? "Max hands" : mode() === "human" ? "Opponent" : row === "first" ? "Seat 1" : "Seat 2"}`}
                   </text>
-                  <Show when={row === "limit"}>
+                  <Show when={row === "limit"} fallback={
+                    <text fg={focus() === row ? colors.gold : colors.ink} flexShrink={1} wrapMode="none" truncate>
+                      {`${focus() === row ? "‹ " : ""}${label(row === "first" ? first() : second())}${focus() === row ? " ›" : ""}`}
+                    </text>
+                  }>
                     <input width={10} value={limit()} focused={focus() === row} backgroundColor={colors.empty}
                       focusedBackgroundColor={colors.face} textColor={colors.ink} focusedTextColor={colors.blackSuit}
                       onInput={(value) => {
@@ -102,17 +124,28 @@ export function Lobby(props: {
                         else setSpectatorLimit(value)
                         setError("")
                       }} />
-                    <text fg={colors.muted}>Blank = unlimited</text>
+                    <text fg={colors.muted}>∞ if blank</text>
                   </Show>
                 </box>
               )}
             </For>
           </box>
-          <text fg={colors.muted}>{props.catalog.models.length ? `${props.catalog.models.length} external models · Local Bot ready` : "Local Bot ready · No external models"}</text>
-          <Show when={props.catalog.issues.length}><text fg={colors.error} maxWidth="100%" truncate>{props.catalog.issues[0]}</text></Show>
-          <Show when={error()}><text fg={colors.error} maxWidth="100%" truncate>{error()}</text></Show>
-          <text fg={colors.muted}>↑/↓ or Tab Select · ←/→ Change</text>
-          <text fg={colors.gold}>{`Enter Play · M FX ${props.animationEnabled ? "on" : "off"} · Esc Exit`}</text>
+          <text marginTop={1} fg={colors.muted}>
+            {modelCount() ? `${modelCount()} external model${modelCount() === 1 ? "" : "s"} available` : "Local Bot ready · Offline"}
+          </text>
+          <Show when={props.catalog.issues.length}><text fg={colors.error} wrapMode="none" truncate>{props.catalog.issues[0]}</text></Show>
+          <Show when={error()}><text fg={colors.error} wrapMode="none" truncate>{error()}</text></Show>
+          <text marginTop={1} fg={colors.gold} attributes={TextAttributes.BOLD}>
+            {`Enter ${mode() === "human" ? "Play" : "Watch"}`}
+          </text>
+          <Show when={dimensions().width >= 52} fallback={
+            <>
+              <text fg={colors.muted}>↑/↓ Select · ←/→ Change</text>
+              <text fg={colors.muted}>{`M FX ${props.animationEnabled ? "on" : "off"} · Esc Quit`}</text>
+            </>
+          }>
+            <text fg={colors.muted} wrapMode="none">{`↑/↓ Select · ←/→ Change · M FX ${props.animationEnabled ? "on" : "off"} · Esc Quit`}</text>
+          </Show>
         </box>
       </Show>
     </box>
