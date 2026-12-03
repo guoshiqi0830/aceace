@@ -15,7 +15,13 @@ bun run start
 
 ## 外部模型配置
 
-复制 [models.example.json](models.example.json) 到仓库目录下的 `models.json`，也可通过 `ACEACE_MODELS_FILE` 指向其他文件。修改 `model` 为服务实际接受的模型 ID。示例里的 `your-model-id` 和 `your-local-model` 是占位值。
+### Codex CLI
+
+在 `models.json` 的 `models` 中加入 [示例文件](models.example.json) 的 Codex 条目。启动后在大厅将 **Opponent** 或观战座位切换到 **Codex Luna**。AceAce 通过本机 `codex exec` 请求每个行动，使用 CLI 的现有登录。首次使用请运行 `codex login`，也可用 `codex login status` 检查登录状态。Codex 条目使用 `provider: "codex"`，无需设置 `baseUrl` 或 `apiKeyEnv`。
+
+### OpenAI 兼容的 HTTP 服务
+
+复制 [models.example.json](models.example.json) 到仓库目录下的 `models.json`，也可通过 `ACEACE_MODELS_FILE` 指向其他文件。DeepSeek 示例使用 `deepseek-flash` 并关闭思考模式。本地服务的 `your-local-model` 需替换为实际模型 ID。
 
 ```sh
 cp -n models.example.json models.json
@@ -30,6 +36,7 @@ bun run start
 | `allowInsecureHttp` | 可选。设为 `true` 才允许该模型使用非回环 HTTP 地址 |
 | `model` | 请求中发送的实际模型 ID |
 | `apiKeyEnv` | 保存 API Key 的环境变量名。无认证服务可省略。程序在选中该模型开赛时读取对应环境变量 |
+| `thinking` | 可选，供支持 DeepSeek 思考开关的服务使用。设为 `disabled` 或 `enabled`，省略则沿用服务默认值 |
 | `timeoutMs` | 单次决策的超时毫秒数，省略时为 15,000 |
 
 为需要认证的模型在启动游戏的 shell 中设置对应环境变量，例如 `DEEPSEEK_API_KEY`。配置文件缺失、条目无效或缺少密钥时，仍可改选 Local Bot。修改配置后重新启动 AceAce 以加载新配置。

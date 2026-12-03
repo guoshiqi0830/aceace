@@ -1,31 +1,13 @@
-import type { Action } from "../holdem/engine"
 import { AgentError, type AgentDecision, type PlayerAgent, type TokenUsage } from "./agent"
-import { normalizeModelBaseUrl, type ModelConfig } from "./model-config"
+import { parseAction, pokerInstructions } from "./model-action"
+import { normalizeModelBaseUrl, type HttpModelConfig } from "./model-config"
 import type { PlayerObservation } from "./views"
 
-const prompt = "Play one turn of heads-up no-limit Texas Hold'em. Choose a legal action from legalActions. "
-  + 'Use fold, check, call, bet or raise. For bet and raise, to is your total contribution on this street, not the additional chips. '
-  + 'Return exactly one JSON object, such as {"action":"raise","to":120} or {"action":"check"}. No Markdown or explanation.'
+const prompt = pokerInstructions
+  + ' Return exactly one JSON object, such as {"action":"raise","to":120} or {"action":"check"}. No Markdown or explanation.'
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined
-}
-
-function parseAction(content: unknown): Action | undefined {
-  if (typeof content !== "string") return
-  const text = content.trim()
-  const fenced = text.match(/^```(?:json)?[ \t]*\r?\n([\s\S]+)\r?\n```$/i)
-  let value: Record<string, unknown> | undefined
-  try {
-    value = object(JSON.parse(fenced?.[1] ?? text))
-  } catch {
-    return
-  }
-  if (!value) return
-  const { action, to } = value
-  const fields = Object.keys(value).length
-  if ((action === "bet" || action === "raise") && fields === 2 && typeof to === "number") return { type: action, to }
-  if ((action === "fold" || action === "check" || action === "call") && fields === 1) return { type: action }
 }
 
 function readUsage(value: unknown): TokenUsage | undefined {
@@ -43,11 +25,13 @@ export class OpenAICompatibleAgent implements PlayerAgent {
   readonly #endpoint: string
   readonly #model: string
   readonly #apiKey?: string
+  readonly #thinking?: HttpModelConfig["thinking"]
 
-  constructor(config: Pick<ModelConfig, "baseUrl" | "model" | "allowInsecureHttp">, apiKey?: string) {
+  constructor(config: Pick<HttpModelConfig, "baseUrl" | "model" | "allowInsecureHttp" | "thinking">, apiKey?: string) {
     this.#endpoint = `${normalizeModelBaseUrl(config.baseUrl, config.allowInsecureHttp)}/chat/completions`
     this.#model = config.model
     this.#apiKey = apiKey
+    this.#thinking = config.thinking
   }
 
   async decide(observation: PlayerObservation, signal: AbortSignal): Promise<AgentDecision> {
@@ -59,6 +43,7 @@ export class OpenAICompatibleAgent implements PlayerAgent {
         headers: { "Content-Type": "application/json", ...(this.#apiKey ? { Authorization: `Bearer ${this.#apiKey}` } : {}) },
         body: JSON.stringify({
           model: this.#model, stream: false,
+          ...(this.#thinking === undefined ? {} : { thinking: { type: this.#thinking } }),
           messages: [
             { role: "system", content: prompt },
             { role: "user", content: JSON.stringify(observation) },

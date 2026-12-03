@@ -65,20 +65,24 @@ describe("model catalog", () => {
       { ...model, id: "ansi", name: "bad\u001b[2J" },
       { ...model, id: "key", apiKeyEnv: "invalid key" },
       { ...model, id: "empty-model", model: " " },
-      { ...model, id: "local", apiKeyEnv: undefined, baseUrl: "http://127.0.0.1:8000/v1", timeoutMs: 60000 },
+      { ...model, id: "bad-thinking", thinking: true },
+      { ...model, id: "local", apiKeyEnv: undefined, baseUrl: "http://127.0.0.1:8000/v1", timeoutMs: 60000, thinking: "disabled" },
     ] }))
     expect(parsed.models.map(({ id, timeoutMs }) => [id, timeoutMs])).toEqual([["first", 15000], ["local", 60000]])
-    expect(parsed.models[0].baseUrl).toBe("https://example.test/v1")
-    expect(parsed.issues).toHaveLength(10)
+    const [first, local] = parsed.models
+    if (first?.provider !== "openai-compatible" || local?.provider !== "openai-compatible") throw new Error("Expected HTTP models")
+    expect(first.baseUrl).toBe("https://example.test/v1")
+    expect(local.thinking).toBe("disabled")
+    expect(parsed.issues).toHaveLength(11)
     expect(JSON.stringify(parsed.issues)).not.toMatch(/password|secret/)
 
     const lookedUp: string[] = []
     const env = (name: string) => { lookedUp.push(name); return " test-key " }
-    expect(resolveModelKey(parsed.models[1], env)).toBeUndefined()
+    expect(resolveModelKey(local, env)).toBeUndefined()
     expect(lookedUp).toEqual([])
-    expect(resolveModelKey(parsed.models[0], env)).toBe("test-key")
+    expect(resolveModelKey(first, env)).toBe("test-key")
     expect(lookedUp).toEqual(["UNIT_TEST_KEY"])
-    expect(() => resolveModelKey(parsed.models[0], () => undefined)).toThrow("Set UNIT_TEST_KEY")
+    expect(() => resolveModelKey(first, () => undefined)).toThrow("Set UNIT_TEST_KEY")
   })
 
   test("a missing or malformed file leaves the built-in seat available", async () => {
@@ -111,7 +115,7 @@ describe("model catalog", () => {
 
 describe("Chat Completions adapter", () => {
   test("two services play a match with distinct model IDs, keys, private observations and optional usage", async () => {
-    type Payload = { model: string; messages: { role: string; content: string }[] }
+    type Payload = { model: string; thinking?: { type: string }; messages: { role: string; content: string }[] }
     const requests: { path: string; authorization: string | null; payload: Payload }[] = []
     const server = (response: Response) => serve(async (request) => {
       requests.push({ path: new URL(request.url).pathname, authorization: request.headers.get("authorization"), payload: await request.json() as Payload })
@@ -121,11 +125,12 @@ describe("Chat Completions adapter", () => {
     const second = server(completion('```json\n{"action":"fold"}\n```'))
     try {
       const state = await play(new OpenAICompatibleAgent({ baseUrl: `${first.url}v1`, model: "model-a" }, "test-key-a"),
-        new OpenAICompatibleAgent({ baseUrl: `${second.url}proxy/v1/`, model: "model-b" }, "test-key-b"))
+        new OpenAICompatibleAgent({ baseUrl: `${second.url}proxy/v1/`, model: "model-b", thinking: "disabled" }, "test-key-b"))
       expect(requests.map(({ path, authorization, payload }) => [path, authorization, payload.model])).toEqual([
         ["/v1/chat/completions", "Bearer test-key-a", "model-a"], ["/proxy/v1/chat/completions", "Bearer test-key-b", "model-b"],
       ])
       expect(requests.map(({ payload }) => payload.messages.map(message => message.role))).toEqual([["system", "user"], ["system", "user"]])
+      expect(requests.map(({ payload }) => payload.thinking)).toEqual([undefined, { type: "disabled" }])
       const [one, two] = requests.map(({ payload }) => JSON.parse(payload.messages[1].content))
       expect(one).toMatchObject({ seatId: "one", holeCards: ["As", "Ad"], pot: 15, history: [] })
       expect(two).toMatchObject({ seatId: "two", holeCards: ["Kh", "Kd"], pot: 20, history: [{ action: { type: "call" } }] })

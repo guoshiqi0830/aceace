@@ -1,15 +1,22 @@
 import { readFile } from "node:fs/promises"
 import { DEFAULT_TIMEOUT_MS, isTimeoutMs } from "./agent"
 
-export interface ModelConfig {
+interface ModelEntry {
   readonly id: string
   readonly name: string
-  readonly baseUrl: string
   readonly model: string
-  readonly apiKeyEnv?: string
   readonly timeoutMs: number
-  readonly allowInsecureHttp?: boolean
 }
+
+export interface HttpModelConfig extends ModelEntry {
+  readonly provider: "openai-compatible"
+  readonly baseUrl: string
+  readonly apiKeyEnv?: string
+  readonly allowInsecureHttp?: boolean
+  readonly thinking?: "enabled" | "disabled"
+}
+
+export type ModelConfig = HttpModelConfig | (ModelEntry & { readonly provider: "codex" })
 
 export interface ModelCatalog {
   readonly models: readonly ModelConfig[]
@@ -51,19 +58,29 @@ function parseModel(value: unknown): ModelConfig | string {
   if (!safeText(value.name) || !safeText(value.model)) return "invalid name or model"
   const timeoutMs = value.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : value.timeoutMs
   if (!isTimeoutMs(timeoutMs)) return "invalid timeoutMs"
+  const entry = { id: value.id, name: value.name.trim(), model: value.model.trim(), timeoutMs }
+  const { thinking } = value
+  if (value.provider === "codex") {
+    if (value.baseUrl !== undefined || value.apiKeyEnv !== undefined || value.allowInsecureHttp !== undefined || thinking !== undefined) {
+      return "Codex uses the local CLI configuration"
+    }
+    return { ...entry, provider: "codex" }
+  }
+  if (value.provider !== undefined && value.provider !== "openai-compatible") return "invalid provider"
   const apiKeyEnv = value.apiKeyEnv
   if (apiKeyEnv !== undefined && (typeof apiKeyEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(apiKeyEnv))) {
     return "invalid apiKeyEnv"
   }
   const { allowInsecureHttp } = value
   if (allowInsecureHttp !== undefined && typeof allowInsecureHttp !== "boolean") return "invalid allowInsecureHttp"
+  if (thinking !== undefined && thinking !== "enabled" && thinking !== "disabled") return "invalid thinking"
   let baseUrl: string
   try {
     baseUrl = normalizeModelBaseUrl(value.baseUrl, allowInsecureHttp)
   } catch (error) {
     return error instanceof Error ? error.message : "invalid baseUrl"
   }
-  return { id: value.id, name: value.name.trim(), model: value.model.trim(), baseUrl, apiKeyEnv, timeoutMs, allowInsecureHttp }
+  return { ...entry, provider: "openai-compatible", baseUrl, apiKeyEnv, allowInsecureHttp, thinking }
 }
 
 export function parseModelCatalog(content: string): ModelCatalog {
@@ -99,7 +116,7 @@ export async function loadModelCatalog(path = process.env.ACEACE_MODELS_FILE || 
   }
 }
 
-export function resolveModelKey(model: ModelConfig, readEnv = (name: string) => process.env[name]): string | undefined {
+export function resolveModelKey(model: HttpModelConfig, readEnv = (name: string) => process.env[name]): string | undefined {
   if (model.apiKeyEnv === undefined) return undefined
   const key = readEnv(model.apiKeyEnv)?.trim()
   if (!key || !/^[!-~]+$/.test(key)) throw new Error(`Set ${model.apiKeyEnv}`)

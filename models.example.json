@@ -1,11 +1,19 @@
 {
   "models": [
     {
+      "id": "codex",
+      "name": "Codex Luna",
+      "provider": "codex",
+      "model": "gpt-6-luna",
+      "timeoutMs": 60000
+    },
+    {
       "id": "deepseek",
-      "name": "DeepSeek",
+      "name": "DeepSeek Flash",
       "baseUrl": "https://api.deepseek.com",
-      "model": "your-model-id",
+      "model": "deepseek-flash",
       "apiKeyEnv": "DEEPSEEK_API_KEY",
+      "thinking": "disabled",
       "timeoutMs": 30000
     },
     {

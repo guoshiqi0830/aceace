@@ -1,6 +1,7 @@
 import { Show, createSignal } from "solid-js"
 import { DEFAULT_TIMEOUT_MS } from "./game/agent"
 import { LocalBot } from "./game/bot"
+import { CodexAgent } from "./game/codex-agent"
 import { GameController, type SeatController } from "./game/controller"
 import { resolveModelKey, type ModelCatalog } from "./game/model-config"
 import { OpenAICompatibleAgent } from "./game/openai-agent"
@@ -20,7 +21,7 @@ export function App(props: { catalog: ModelCatalog }) {
     if (!model) throw new Error("Choose an available model")
     return {
       type: "agent", seatId, name: model.name, modelId: model.id, timeoutMs: model.timeoutMs,
-      agent: new OpenAICompatibleAgent(model, resolveModelKey(model)),
+      agent: model.provider === "codex" ? new CodexAgent(model.model) : new OpenAICompatibleAgent(model, resolveModelKey(model)),
     }
   }
 
