@@ -1,0 +1,8 @@
+{
+  "effects": {
+    "motion": true,
+    "actionFeedback": true,
+    "celebration": true,
+    "speed": "normal"
+  }
+}

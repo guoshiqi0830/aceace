@@ -9,12 +9,14 @@ import {
 } from "@opentui/core"
 import { extend, useRenderer } from "@opentui/solid"
 import { createSignal } from "solid-js"
+import { between, chipCount, chipPosition, type Point, type WinLevel } from "./chip-effects"
+import type { EffectsConfig } from "./effects-config"
 import type { TableView, VisibleGameEvent } from "./game/views"
 import type { SeatId } from "./holdem/engine"
-import { animationFor, movingHoleCard, type AnimationSpeed, type MotionFrame } from "./table-animation"
-import { chips, colors } from "./table-theme"
+import { animationFor, awardProgress, isAllIn, movingHoleCard, type AnimationSpeed, type MotionFrame } from "./table-animation"
+import { colors } from "./table-theme"
 
-export type SeatAnchors = { cards: BoxRenderable[]; chips?: BoxRenderable; lower: boolean }
+export type SeatAnchors = { cards: BoxRenderable[]; chips?: BoxRenderable; label?: BoxRenderable; lower: boolean }
 export type TableAnchors = {
   deck?: BoxRenderable
   pot?: BoxRenderable
@@ -28,8 +30,9 @@ export function useTableMotion() {
   const [frame, setFrame] = createSignal<MotionFrame | null>(null)
   const clearFrame = () => setFrame(null)
 
-  function play(event: VisibleGameEvent, view: TableView, signal: AbortSignal, speed: AnimationSpeed): Promise<void> | undefined {
-    const motion = animationFor(event, view, speed)
+  function play(event: VisibleGameEvent, view: TableView, signal: AbortSignal, speed: AnimationSpeed,
+    effects: EffectsConfig, opening?: ReadonlyMap<SeatId, number>): Promise<void> | undefined {
+    const motion = animationFor(event, view, speed, effects, opening)
     if (!motion || signal.aborted) return
     const { effect, duration } = motion
     return new Promise<void>((resolve, reject) => {
@@ -65,12 +68,7 @@ export function useTableMotion() {
   return { frame, play, clearFrame }
 }
 
-type Point = { x: number; y: number }
 const center = (box: BoxRenderable): Point => ({ x: box.x + Math.floor(box.width / 2), y: box.y + Math.floor(box.height / 2) })
-const between = (first: Point, last: Point, position: number): Point => ({
-  x: Math.round(first.x + position * (last.x - first.x)),
-  y: Math.round(first.y + position * (last.y - first.y)),
-})
 const beside = (box: BoxRenderable, side: number): Point => ({
   x: side < 0 ? box.x - 2 : box.x + box.width + 1,
   y: center(box).y,
@@ -80,7 +78,7 @@ const onBox = (box: BoxRenderable, point: Point, length: number) =>
 
 const cardInk = RGBA.fromHex(colors.muted)
 const cardBack = RGBA.fromHex(colors.back)
-const chipInk = RGBA.fromHex(colors.gold)
+const chipInks = [RGBA.fromHex(colors.gold), RGBA.fromHex(colors.ink), RGBA.fromHex("#DFA760")]
 
 class TableMotion extends Renderable {
   private current: MotionFrame | null = null
@@ -103,36 +101,53 @@ class TableMotion extends Renderable {
       const arrive = 1 - (1 - card.progress) ** 2
       const point = between(center(deck), center(slot), arrive)
       this.drawChipOrCard(buffer, "░◆░", { x: point.x - 1, y: point.y }, cardInk, cardBack)
-    } else if (effect.kind === "chips") {
-      for (const chip of effect.chips) this.moveChips(buffer, chip.seatId, chip.amount, effect.intoPot ? progress : 1 - progress)
+    } else if (effect.kind === "chips" && effect.motion) {
+      const { event, bigBlind } = effect
+      const accent = event.type === "action-taken" && isAllIn(event) ? "All-in" : undefined
+      this.moveChips(buffer, event.seatId, event.amount, bigBlind, progress, event.type !== "uncalled-returned", accent)
     } else if (effect.kind === "award") {
-      const delay = effect.result.reason === "showdown" ? 0.43 : 0.16
-      if (progress <= delay) return
-      const remaining = 1 - (progress - delay) / (1 - delay)
-      for (const chip of effect.result.awards) this.moveChips(buffer, chip.seatId, chip.amount, remaining)
+      const travel = awardProgress(this.current)
+      if (effect.motion && travel >= 0) {
+        for (const chip of effect.result.awards) {
+          this.moveChips(buffer, chip.seatId, chip.amount, effect.bigBlind, travel, false, effect.win?.level)
+        }
+      }
+      if (effect.win?.level === "Huge Win" && progress > 0.55) this.drawStars(buffer, effect.win.seatId, progress)
     }
   }
 
-  private moveChips(buffer: OptimizedBuffer, seatId: SeatId, amount: number, towardPot: number) {
+  private moveChips(buffer: OptimizedBuffer, seatId: SeatId, amount: number, bigBlind: number,
+    progress: number, intoPot: boolean, accent?: WinLevel | "All-in") {
     if (!this.anchors || amount === 0) return
     const { pot, seats, board } = this.anchors
     const seat = seats.get(seatId)
     if (!pot || !seat?.chips) return
     const side = seat.lower ? 1 : -1
-    const from = beside(seat.chips, side)
-    const to = beside(pot, side)
-    const rail = side < 0 ? this.x + 2 : this.x + this.width - 3
-    const middle = (towardPot - 0.22) / 0.56
-    const point = middle < 0 ? between(from, { x: rail, y: from.y }, towardPot / 0.22)
-      : middle > 1 ? between({ x: rail, y: to.y }, to, (towardPot - 0.78) / 0.22)
-        : between({ x: rail, y: from.y }, { x: rail, y: to.y }, middle)
-    const obstacles = [pot, ...board, ...Array.from(seats.values()).flatMap(item => [item.chips, ...item.cards])]
-    const label = `● ${chips(amount)}`
-    const labelPoint = { ...point, x: side < 0 ? point.x : point.x - label.length + 1 }
-    if (!obstacles.some(box => box && onBox(box, labelPoint, label.length))) {
-      this.drawChipOrCard(buffer, label, labelPoint, chipInk)
-    } else if (!obstacles.some(box => box && onBox(box, point, 1))) {
-      this.drawChipOrCard(buffer, "●", point, chipInk)
+    const playerPoint = beside(seat.chips, side)
+    const potPoint = beside(pot, side)
+    const from = intoPot ? playerPoint : potPoint
+    const to = intoPot ? potPoint : playerPoint
+    const obstacles = [pot, ...board, ...Array.from(seats.values()).flatMap(item => [item.chips, item.label, ...item.cards])]
+    const count = chipCount(amount, bigBlind, accent)
+    for (let index = count - 1; index >= 0; index--) {
+      const point = chipPosition(from, to, progress, index, count)
+      if (point && !obstacles.some(box => box && onBox(box, point, 1))) {
+        this.drawChipOrCard(buffer, index % 3 === 0 ? "●" : "•", point, chipInks[index % chipInks.length])
+      }
+    }
+  }
+
+  private drawStars(buffer: OptimizedBuffer, seatId: SeatId, progress: number) {
+    const seat = this.anchors?.seats.get(seatId)
+    if (!seat?.chips) return
+    const origin = center(seat.chips)
+    const radius = Math.ceil(seat.chips.width / 2) + 3
+    for (const side of [-1, 1]) {
+      // Keep both marks outside the stack and hole cards.
+      this.drawChipOrCard(buffer, "✦", { x: origin.x + side * radius, y: origin.y }, chipInks[0])
+      if (progress > 0.74) this.drawChipOrCard(buffer, "·", {
+        x: origin.x + side * (radius + 2), y: origin.y,
+      }, chipInks[1])
     }
   }
 

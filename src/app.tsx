@@ -9,10 +9,12 @@ import { HoldemEngine } from "./holdem/engine"
 import { Lobby, type LobbySelection } from "./lobby"
 import { PokerTable } from "./table"
 import { nextAnimationSpeed, type AnimationSpeed } from "./table-animation"
+import { defaultEffects, type EffectsConfig } from "./effects-config"
 
-export function App(props: { catalog: ModelCatalog }) {
+export function App(props: { catalog: ModelCatalog; effects?: EffectsConfig }) {
   const [controller, setController] = createSignal<GameController | null>(null)
-  const [speed, setSpeed] = createSignal<AnimationSpeed>("normal")
+  const effects = props.effects ?? defaultEffects
+  const [speed, setSpeed] = createSignal<AnimationSpeed>(effects.speed)
   const cycleSpeed = () => setSpeed(nextAnimationSpeed)
 
   function createAgent(seatId: string, modelId: string | null, localName: string): SeatController {
@@ -21,7 +23,7 @@ export function App(props: { catalog: ModelCatalog }) {
     if (!model) throw new Error("Choose an available model")
     return {
       type: "agent", seatId, name: model.name, modelId: model.id, timeoutMs: model.timeoutMs,
-      agent: model.provider === "codex" ? new CodexAgent(model.model) : new OpenAICompatibleAgent(model, resolveModelKey(model)),
+      agent: model.provider === "codex" ? new CodexAgent(model) : new OpenAICompatibleAgent(model, resolveModelKey(model)),
     }
   }
 
@@ -45,7 +47,7 @@ export function App(props: { catalog: ModelCatalog }) {
 
   return (
     <Show when={controller()} keyed fallback={<Lobby catalog={props.catalog} start={start} speed={speed()} cycleSpeed={cycleSpeed} />}>
-      {(match) => <PokerTable controller={match} speed={speed()} cycleSpeed={cycleSpeed} onLobby={() => setController(null)} />}
+      {(match) => <PokerTable controller={match} effects={effects} speed={speed()} cycleSpeed={cycleSpeed} onLobby={() => setController(null)} />}
     </Show>
   )
 }

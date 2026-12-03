@@ -17,7 +17,9 @@ bun run start
 
 ### Codex CLI
 
-在 `models.json` 的 `models` 中加入 [示例文件](models.example.json) 的 Codex 条目。启动后在大厅将 **Opponent** 或观战座位切换到 **Codex Luna**。AceAce 通过本机 `codex exec` 请求每个行动，使用 CLI 的现有登录。首次使用请运行 `codex login`，也可用 `codex login status` 检查登录状态。Codex 条目使用 `provider: "codex"`，无需设置 `baseUrl` 或 `apiKeyEnv`。
+将 Codex 示例条目加入 `models.json` 的 `models`，然后在大厅将 **Opponent** 或观战座位切换到 **Codex Luna**。AceAce 用本机 `codex exec` 请求每个行动，使用 CLI 的现有登录。首次使用请运行 `codex login`，也可用 `codex login status` 检查登录状态。Codex 条目使用 `provider: "codex"`，配置中省略 `baseUrl` 和 `apiKeyEnv`。 [模型示例](models.example.json)
+
+Codex 的 `requestOptions` 支持 `reasoning_effort`，默认 `"low"`。可以改为 `"none"`，可用档位取决于所选模型。
 
 ### OpenAI 兼容的 HTTP 服务
 
@@ -36,14 +38,37 @@ bun run start
 | `allowInsecureHttp` | 可选。设为 `true` 才允许该模型使用非回环 HTTP 地址 |
 | `model` | 请求中发送的实际模型 ID |
 | `apiKeyEnv` | 保存 API Key 的环境变量名。无认证服务可省略。程序在选中该模型开赛时读取对应环境变量 |
-| `thinking` | 可选，供支持 DeepSeek 思考开关的服务使用。设为 `disabled` 或 `enabled`，省略则沿用服务默认值 |
+| `requestOptions` | 可选。提供模型支持的 `reasoning_effort`、`temperature`、`max_tokens`、`max_completion_tokens` 或供应商扩展字段 |
+| `thinking` | 兼容旧配置中的 `"disabled"` 和 `"enabled"`，同一条目的 `requestOptions.thinking` 优先 |
+| `strategyPrompt` | 可选的策略偏好，HTTP 和 Codex 均可使用 |
 | `timeoutMs` | 单次决策的超时毫秒数，省略时为 15,000 |
 
 为需要认证的模型在启动游戏的 shell 中设置对应环境变量，例如 `DEEPSEEK_API_KEY`。配置文件缺失、条目无效或缺少密钥时，仍可改选 Local Bot。修改配置后重新启动 AceAce 以加载新配置。
 
 HTTP 明文传输 API Key 和牌局数据，网络上的其他方可能读取或篡改这些内容。非回环服务请优先使用 HTTPS，只在可信环境内为确有需要的服务显式启用 `allowInsecureHttp`。AceAce 拒绝重定向。
 
-模型服务需要支持非流式 Chat Completions 和单个 JSON 动作。超时、HTTP 错误、解析错误和非法动作都会触发合法兜底：能过牌则过牌，否则弃牌。历史中用 `!` 标记兜底动作。牌桌显示最近决策的耗时，Token Usage 缺失时保持未知。
+HTTP 适配器只发送已配置的额外参数。`model`、`messages`、`stream` 由 AceAce 设置，认证使用 `apiKeyEnv`。参数受到服务拒绝时走正常失败流程，单次决策只发一次请求。给同一个模型设置不同的配置 ID 和 `strategyPrompt`，即可选择不同的策略。每次请求带上当前座位可见的整手行动历史。
+
+模型服务需要支持非流式 Chat Completions 和单个 JSON 动作。遇到超时、HTTP 错误、解析错误或非法动作时，系统能过牌就过牌，否则弃牌。历史中用 `!` 标记兜底动作。牌桌显示最近决策的耗时及供应商返回的用量。`in`、`out`、`think`、`total` 分别表示输入、输出、推理和总 Token，缺失的指标会省略。
+
+## 牌桌特效
+
+默认开启移动、动作反馈和获胜庆祝。复制示例到仓库根目录的 `effects.json` 后，可分别调整三个开关和初始速度，也可用 `ACEACE_EFFECTS_FILE` 指向其他路径。重新启动后加载配置。 [特效示例](effects.example.json)
+
+```json
+{
+  "effects": {
+    "motion": false,
+    "actionFeedback": true,
+    "celebration": true,
+    "speed": "fast"
+  }
+}
+```
+
+`motion` 控制发牌、翻牌和筹码移动，`actionFeedback` 控制动作标签及座位高亮，`celebration` 控制净收益提示和获胜特效。`speed` 可设为 `"normal"`、`"fast"` 或 `"off"`。关闭动态特效后，行动历史和结算仍可见。运行中按 `M` 切换速度。
+
+获胜等级按手牌结算后相对开局的净收益计算。达到 5、15、40 个大盲分别显示 Win、Big Win 和 Huge Win。低于 5 个大盲的正收益显示 Small Win。平局和未匹配下注退回按各自的结算事件展示。
 
 ## 牌桌操作
 

@@ -6,7 +6,13 @@ interface ModelEntry {
   readonly name: string
   readonly model: string
   readonly timeoutMs: number
+  readonly strategyPrompt?: string
 }
+
+type JsonValue = string | number | boolean | null | readonly JsonValue[] | { readonly [name: string]: JsonValue }
+export type RequestOptions = { readonly [name: string]: JsonValue }
+const codexEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const
+export type CodexEffort = typeof codexEfforts[number]
 
 export interface HttpModelConfig extends ModelEntry {
   readonly provider: "openai-compatible"
@@ -14,9 +20,15 @@ export interface HttpModelConfig extends ModelEntry {
   readonly apiKeyEnv?: string
   readonly allowInsecureHttp?: boolean
   readonly thinking?: "enabled" | "disabled"
+  readonly requestOptions?: RequestOptions
 }
 
-export type ModelConfig = HttpModelConfig | (ModelEntry & { readonly provider: "codex" })
+export interface CodexModelConfig extends ModelEntry {
+  readonly provider: "codex"
+  readonly requestOptions?: { readonly reasoning_effort?: CodexEffort }
+}
+
+export type ModelConfig = HttpModelConfig | CodexModelConfig
 
 export interface ModelCatalog {
   readonly models: readonly ModelConfig[]
@@ -35,6 +47,37 @@ function safeText(value: unknown): value is string {
 
 function validId(value: unknown): value is string {
   return typeof value === "string" && /^[\w][\w.-]*$/.test(value)
+}
+
+const protocolFields = new Set(["model", "messages", "stream", "streamoptions", "input", "prompt", "system", "instructions", "extrabody"])
+const credentialFields = new Set([
+  "authorization", "proxyauthorization", "headers", "header", "extraheaders", "requestheaders", "httpheaders",
+  "apikey", "xapikey", "apikeyenv", "accesstoken", "bearertoken", "authtoken", "credentials", "auth",
+  "cookie", "setcookie", "proto", "prototype", "constructor",
+])
+
+const optionKey = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "")
+
+export function validateRequestOptions(value: unknown): RequestOptions | undefined {
+  if (value === undefined) return
+  if (!object(value)) throw new Error("requestOptions must be an object")
+  const nested: object[] = [value]
+  const seen = new Set<object>()
+  while (nested.length) {
+    const entry = nested.pop()!
+    if (seen.has(entry)) throw new Error("requestOptions must contain JSON values")
+    seen.add(entry)
+    for (const [key, field] of Object.entries(entry)) {
+      const name = optionKey(key)
+      if ((entry === value && protocolFields.has(name)) || credentialFields.has(name)) {
+        throw new Error("requestOptions contains a reserved field")
+      }
+      if (field === null || typeof field === "boolean" || typeof field === "string" || typeof field === "number" && Number.isFinite(field)) continue
+      if (!object(field) && !Array.isArray(field)) throw new Error("requestOptions must contain JSON values")
+      nested.push(field)
+    }
+  }
+  return value as RequestOptions
 }
 
 export function normalizeModelBaseUrl(value: unknown, allowInsecureHttp?: boolean): string {
@@ -58,13 +101,25 @@ function parseModel(value: unknown): ModelConfig | string {
   if (!safeText(value.name) || !safeText(value.model)) return "invalid name or model"
   const timeoutMs = value.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : value.timeoutMs
   if (!isTimeoutMs(timeoutMs)) return "invalid timeoutMs"
-  const entry = { id: value.id, name: value.name.trim(), model: value.model.trim(), timeoutMs }
+  if (value.strategyPrompt !== undefined && typeof value.strategyPrompt !== "string") return "invalid strategyPrompt"
+  const entry = { id: value.id, name: value.name.trim(), model: value.model.trim(), timeoutMs, strategyPrompt: value.strategyPrompt?.trim() || undefined }
+  let requestOptions: RequestOptions | undefined
+  try {
+    requestOptions = validateRequestOptions(value.requestOptions)
+  } catch (error) {
+    return error instanceof Error ? error.message : "invalid requestOptions"
+  }
   const { thinking } = value
   if (value.provider === "codex") {
     if (value.baseUrl !== undefined || value.apiKeyEnv !== undefined || value.allowInsecureHttp !== undefined || thinking !== undefined) {
       return "Codex uses the local CLI configuration"
     }
-    return { ...entry, provider: "codex" }
+    const effort = requestOptions?.reasoning_effort
+    if (Object.keys(requestOptions ?? {}).some(key => key !== "reasoning_effort")
+      || effort !== undefined && (typeof effort !== "string" || !(codexEfforts as readonly string[]).includes(effort))) {
+      return "Codex requestOptions supports only reasoning_effort"
+    }
+    return { ...entry, provider: "codex", requestOptions: effort === undefined ? undefined : { reasoning_effort: effort as CodexEffort } }
   }
   if (value.provider !== undefined && value.provider !== "openai-compatible") return "invalid provider"
   const apiKeyEnv = value.apiKeyEnv
@@ -80,7 +135,7 @@ function parseModel(value: unknown): ModelConfig | string {
   } catch (error) {
     return error instanceof Error ? error.message : "invalid baseUrl"
   }
-  return { ...entry, provider: "openai-compatible", baseUrl, apiKeyEnv, allowInsecureHttp, thinking }
+  return { ...entry, provider: "openai-compatible", baseUrl, apiKeyEnv, allowInsecureHttp, thinking, requestOptions }
 }
 
 export function parseModelCatalog(content: string): ModelCatalog {

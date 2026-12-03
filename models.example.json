@@ -5,7 +5,10 @@
       "name": "Codex Luna",
       "provider": "codex",
       "model": "gpt-6-luna",
-      "timeoutMs": 60000
+      "timeoutMs": 60000,
+      "requestOptions": {
+        "reasoning_effort": "low"
+      }
     },
     {
       "id": "deepseek",
@@ -13,8 +16,12 @@
       "baseUrl": "https://api.deepseek.com",
       "model": "deepseek-flash",
       "apiKeyEnv": "DEEPSEEK_API_KEY",
-      "thinking": "disabled",
-      "timeoutMs": 30000
+      "timeoutMs": 30000,
+      "requestOptions": {
+        "thinking": { "type": "disabled" },
+        "max_tokens": 512
+      },
+      "strategyPrompt": "Prefer straightforward value bets and adapt to the opponent's public actions this hand."
     },
     {
       "id": "local",

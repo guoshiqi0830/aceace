@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import { standardDeck, type Card } from "../holdem/cards"
-import { HoldemEngine } from "../holdem/engine"
+import { HoldemEngine, type Action } from "../holdem/engine"
 import { GameController, type GameState } from "./controller"
+import { buildPokerPrompt } from "./model-action"
 import { loadModelCatalog, parseModelCatalog, resolveModelKey } from "./model-config"
 import { OpenAICompatibleAgent } from "./openai-agent"
-import { observePlayer } from "./views"
+import { observePlayer, projectEvents } from "./views"
 
 function engine() {
   const top: Card[] = ["Kh", "As", "Kd", "Ad"]
@@ -91,6 +92,20 @@ describe("model catalog", () => {
     expect(parseModelCatalog("{}").issues).toHaveLength(1)
   })
 
+  test("rejects reserved protocol and credential fields without echoing their values", () => {
+    for (const requestOptions of [
+      { model: "secret" }, { messages: ["secret"] }, { stream: true }, { stream_options: {} },
+      { instructions: "secret" }, { extensions: [{ extra_headers: { Authorization: "secret" } }] },
+      { apiKey: "secret" }, JSON.parse('{"__proto__":{}}'), [],
+    ]) {
+      const parsed = parseModelCatalog(JSON.stringify({ models: [model, { ...model, id: "bad", requestOptions }] }))
+      expect(parsed.models.map(({ id }) => id)).toEqual(["first"])
+      expect(parsed.issues).toHaveLength(1)
+      expect(parsed.issues[0]).not.toContain("secret")
+    }
+    expect(() => new OpenAICompatibleAgent({ ...model, requestOptions: { messages: [] } })).toThrow("reserved field")
+  })
+
   test("requires explicit opt-in for plain HTTP outside loopback", () => {
     const remote = { ...model, baseUrl: "http://model.example.test/v1" }
     const parsed = parseModelCatalog(JSON.stringify({ models: [
@@ -111,6 +126,33 @@ describe("model catalog", () => {
     expect(() => new OpenAICompatibleAgent({ ...remote, baseUrl: "http://user:secret-key@localhost" })).toThrow(/^invalid baseUrl$/)
     expect(() => new OpenAICompatibleAgent({ ...model, baseUrl: "https://example.test/v1?" })).toThrow(/^invalid baseUrl$/)
   })
+})
+
+test("the prompt separates strategy from the observation and retains every public action across streets", () => {
+  const game = engine()
+  const viewpoint = { kind: "player", seatId: "one" } as const
+  game.startHand()
+  const history = ([{ type: "call" }, { type: "check" }, { type: "bet", to: 10 }, { type: "call" }, { type: "check" }] satisfies Action[])
+    .flatMap(action => {
+      const hand = game.getSnapshot().hand!
+      const transition = game.submit({ handId: hand.id, actionVersion: hand.actionVersion, seatId: hand.actingSeat!, action })
+      if (!transition.ok) throw new Error(transition.reason)
+      return projectEvents(transition.events, viewpoint, hand.street).filter(event => event.type === "action-taken")
+    })
+  const visible = observePlayer(game.getSnapshot(), viewpoint.seatId, history)!
+  const strategyPrompt = "Favor value bets on the turn."
+  const prompt = buildPokerPrompt(visible, strategyPrompt)
+  expect(prompt.protocol).toContain("total contribution on this street")
+  expect(prompt.protocol).toContain("Return exactly one JSON object")
+  expect(prompt.protocol).not.toContain(strategyPrompt)
+  expect(JSON.parse(prompt.input)).toEqual({ strategyPrompt, observation: visible })
+  expect(history.map(({ street, action }) => [street, action.type])).toEqual([
+    ["preflop", "call"], ["preflop", "check"], ["flop", "bet"], ["flop", "call"], ["turn", "check"],
+  ])
+  expect(visible.holeCards).toEqual(["As", "Ad"])
+  expect(visible.board).toHaveLength(4)
+  expect(visible.legalActions.length).toBeGreaterThan(0)
+  expect(prompt.input).not.toMatch(/Kh|Kd|deck|random|credential|authorization/i)
 })
 
 describe("Chat Completions adapter", () => {
@@ -145,6 +187,51 @@ describe("Chat Completions adapter", () => {
     } finally {
       first.stop(true)
       second.stop(true)
+    }
+  })
+
+  test("sends only configured options and strategy for each profile of the same model", async () => {
+    type Payload = Record<string, unknown> & { messages: { role: string; content: string }[] }
+    const requests: { payload: Payload; authorization: string | null }[] = []
+    const server = serve(async request => {
+      const payload = await request.json() as Payload
+      requests.push({ payload, authorization: request.headers.get("authorization") })
+      if (payload.reasoning_effort === "unsupported") return new Response("rejected", { status: 400 })
+      return completion('{"action":"fold"}', { prompt_tokens: 240, completion_tokens: 7, completion_tokens_details: { reasoning_tokens: 0 } })
+    })
+    try {
+      const base = { name: "Shared Model", baseUrl: server.url.href, model: "same-model" }
+      const catalog = parseModelCatalog(JSON.stringify({ models: [
+        { ...base, id: "first", apiKeyEnv: "TEST_API_KEY", strategyPrompt: "Play tight.", thinking: "enabled",
+          requestOptions: { thinking: { type: "disabled" }, temperature: 0.7, max_tokens: 300, reasoning_effort: "low" } },
+        { ...base, id: "second", strategyPrompt: "Prefer bluffs.", requestOptions: { max_completion_tokens: 480, vendor: { priority: ["fast"] } } },
+      ] }))
+      expect(catalog.issues).toEqual([])
+      const [first, second] = catalog.models
+      if (first?.provider !== "openai-compatible" || second?.provider !== "openai-compatible") throw new Error("Expected HTTP models")
+      const visible = observation()
+      const signal = new AbortController().signal
+      for (const config of [first, second]) {
+        const agent = new OpenAICompatibleAgent(config, resolveModelKey(config, () => "first-test-secret"))
+        expect(await agent.decide(visible, signal)).toEqual({
+          type: "fold", usage: { promptTokens: 240, completionTokens: 7, reasoningTokens: 0 },
+        })
+      }
+      expect(requests.map(({ payload, authorization }) => {
+        const { messages, ...fields } = payload
+        return { fields, authorization, prompt: JSON.parse(messages[1].content) }
+      })).toEqual([
+        { fields: { model: "same-model", stream: false, thinking: { type: "disabled" }, temperature: 0.7, max_tokens: 300, reasoning_effort: "low" },
+          authorization: "Bearer first-test-secret", prompt: { strategyPrompt: "Play tight.", observation: visible } },
+        { fields: { model: "same-model", stream: false, max_completion_tokens: 480, vendor: { priority: ["fast"] } },
+          authorization: null, prompt: { strategyPrompt: "Prefer bluffs.", observation: visible } },
+      ])
+      expect(JSON.stringify(requests.map(({ payload }) => payload))).not.toMatch(/first-test-secret|Kh|Kd|reasoning_content/)
+      const unsupported = new OpenAICompatibleAgent({ ...first, requestOptions: { reasoning_effort: "unsupported" } })
+      await expect(unsupported.decide(visible, signal)).rejects.toMatchObject({ kind: "provider-error" })
+      expect(requests).toHaveLength(3)
+    } finally {
+      server.stop(true)
     }
   })
 

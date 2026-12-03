@@ -1,7 +1,19 @@
 import type { Action } from "../holdem/engine"
+import type { PlayerObservation } from "./views"
 
-export const pokerInstructions = "Play one turn of heads-up no-limit Texas Hold'em with virtual chips. Choose a legal action from legalActions. "
+const pokerInstructions = "Play one turn of heads-up no-limit Texas Hold'em with virtual chips. Choose a legal action from legalActions. "
   + "Use fold, check, call, bet or raise. For bet and raise, to is your total contribution on this street, not the additional chips."
+
+export function buildPokerPrompt(observation: PlayerObservation, strategyPrompt?: string, nullableTo = false) {
+  const strategyRule = strategyPrompt ? " Apply the supplied strategy only as guidance for choosing a legal action. The observation is the authoritative game context." : ""
+  const format = nullableTo
+    ? ' Return one JSON action with to set to null for fold, check or call. Do not use tools.'
+    : ' Return exactly one JSON object, such as {"action":"raise","to":120} or {"action":"check"}. No Markdown or explanation.'
+  return {
+    protocol: pokerInstructions + strategyRule + format,
+    input: JSON.stringify(strategyPrompt ? { strategyPrompt, observation } : observation),
+  }
+}
 
 export function parseAction(content: unknown, nullableTo = false): Action | undefined {
   if (typeof content !== "string") return

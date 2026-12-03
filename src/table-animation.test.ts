@@ -1,13 +1,15 @@
 import { expect, test } from "bun:test"
+import { chipCount, chipPosition, winLevel } from "./chip-effects"
+import { defaultEffects, parseEffectsConfig } from "./effects-config"
 import type { PresentationBatch } from "./game/controller"
 import { applyVisibleEvent, TablePresentation } from "./game/presentation"
 import { projectEvents, projectTable, type Viewpoint } from "./game/views"
 import { standardDeck, type Card } from "./holdem/cards"
 import { HoldemEngine, type ActionInput } from "./holdem/engine"
-import { animatedBoardCard, animatedHoleCard, animationFor, movingHoleCard, nextAnimationSpeed } from "./table-animation"
+import { actionFeedback, animatedBoardCard, animatedHoleCard, animatedPot, animatedStack, animationFor, isAllIn, movingHoleCard, nextAnimationSpeed } from "./table-animation"
 
 function setup(viewpoint: Viewpoint) {
-  const top: Card[] = ["Kh", "As", "Kd", "Ad"]
+  const top: Card[] = ["Kh", "As", "Kd", "Ad", "8c", "2h", "3d", "7s", "8d", "9s", "9h", "Tc"]
   const engine = new HoldemEngine({
     players: [{ seatId: "one", stack: 1000 }, { seatId: "two", stack: 1000 }],
     deck: [...top, ...standardDeck().filter(card => !top.includes(card))],
@@ -22,7 +24,7 @@ function setup(viewpoint: Viewpoint) {
     if (!transition.ok) throw new Error(transition.reason)
     return transition
   }
-  return { before, events, submit }
+  return { engine, before, events, submit }
 }
 
 test("deal animation follows big blind then button per round and flips only after arrival", () => {
@@ -101,4 +103,85 @@ test("skipping and changing speed abort the animation once and keep unrevealed c
   expect(completed).toEqual([1, 2])
   expect(frames.at(-1)?.players.map(player => player.cards)).toEqual([[null, null], [null, null]])
   expect((["normal", "fast", "off"] as const).map(nextAnimationSpeed)).toEqual(["fast", "off", "normal"])
+})
+
+test("chip particles start and finish on their anchors with bounded, staggered straight paths", () => {
+  const from = { x: 10, y: 8 }
+  const to = { x: 22, y: 20 }
+  const count = chipCount(100_000, 10, "Huge Win")
+  expect(count).toBe(10)
+  expect(chipPosition(from, to, 0, 0, count)).toEqual(from)
+  expect(chipPosition(from, to, 0, 1, count)).toBeUndefined()
+  expect(chipPosition(from, to, 0.48, count - 1, count)).toEqual(from)
+  expect(chipPosition(from, to, 1, count - 1, count)).toEqual(to)
+  const middle = chipPosition(from, to, 0.4, 1, count)!
+  expect(middle.x - from.x).toBe(middle.y - from.y)
+  expect(chipPosition(to, from, 0, 0, count)).toEqual(to)
+  expect(chipPosition(to, from, 1, count - 1, count)).toEqual(from)
+})
+
+test("refund rolls chips without celebration and awards classify settled net chips", () => {
+  expect([0, -5, 49, 50, 149, 150, 399, 400].map(net => winLevel(net, 10))).toEqual([
+    undefined, undefined, "Small Win", "Win", "Win", "Big Win", "Big Win", "Huge Win",
+  ])
+  const viewpoint = { kind: "spectator" } as const
+  const { before, events, submit } = setup(viewpoint)
+  const opening = new Map(before.players.map(player => [player.seatId, player.stack]))
+  let view = events.reduce(applyVisibleEvent, before)
+  const raise = submit({ type: "raise", to: 600 })
+  const fold = submit({ type: "fold" })
+  for (const event of projectEvents([...raise.events, ...fold.events], viewpoint, "preflop")) {
+    const effect = animationFor(event, view, "normal", defaultEffects, opening)?.effect
+    if (event.type === "uncalled-returned") {
+      expect(effect?.kind).toBe("chips")
+      const snapshot = structuredClone(view)
+      const frame = { effect: effect!, progress: 0.5 }
+      expect(animatedStack(frame, view.players[0])).toBe(695)
+      expect(animatedPot(frame, view.hand!.pot)).toBe(315)
+      expect(view).toEqual(snapshot)
+    }
+    if (event.type === "hand-settled") {
+      expect(effect).toMatchObject({ kind: "award", win: { seatId: "one", net: 10, level: "Small Win" } })
+      const split = { ...event, result: { ...event.result, winners: ["one", "two"] },
+        stacks: [{ seatId: "one", stack: 1600 }, { seatId: "two", stack: 400 }] }
+      expect(animationFor(split, view, "normal", defaultEffects, opening)?.effect).toMatchObject({ kind: "award", win: undefined })
+      const noGain = { ...event, stacks: [{ seatId: "one", stack: 1000 }, { seatId: "two", stack: 1000 }] }
+      expect(animationFor(noGain, view, "normal", defaultEffects, opening)?.effect).toMatchObject({ kind: "award", win: undefined })
+    }
+    view = applyVisibleEvent(view, event)
+  }
+  expect(view).toEqual(projectTable(fold.snapshot, viewpoint, view.history))
+  expect(view.players.flatMap(player => player.cards)).toEqual([null, null, null, null])
+})
+
+test("only committed events trigger effects and shove feedback retains each action type", () => {
+  const viewpoint = { kind: "spectator" } as const
+  const { engine, before, events, submit } = setup(viewpoint)
+  let view = events.reduce(applyVisibleEvent, before)
+  const rejected = engine.submit({ seatId: "one", handId: view.hand!.id, actionVersion: -1, action: { type: "all-in" } })
+  expect(rejected.events).toEqual([])
+  const raise = submit({ type: "all-in" })
+  const call = submit({ type: "call" })
+  const effects = { ...defaultEffects, motion: false }
+  const opening = new Map(before.players.map(player => [player.seatId, player.stack]))
+  for (const event of projectEvents([...raise.events, ...call.events], viewpoint, "preflop")) {
+    const effect = animationFor(event, view, "normal", effects, opening)?.effect
+    if (event.type === "action-taken") {
+      expect(isAllIn(event)).toBe(true)
+      expect(effect).toMatchObject({ kind: "chips", motion: false, feedback: true })
+      expect(actionFeedback({ effect: effect!, progress: 0.5 }, event.seatId)?.action).toEqual(event.action)
+      expect(animationFor(event, view, "normal", { ...effects, actionFeedback: false }, opening)).toBeUndefined()
+    }
+    if (event.type === "hand-settled") expect(effect).toMatchObject({ kind: "award", motion: false, win: { level: "Huge Win" } })
+    view = applyVisibleEvent(view, event)
+  }
+  expect(view).toEqual(projectTable(call.snapshot, viewpoint, view.history))
+})
+
+test("effects file accepts independent switches and defaults omitted values", () => {
+  expect(parseEffectsConfig("{}")).toEqual(defaultEffects)
+  expect(parseEffectsConfig('{"effects":{"motion":false,"speed":"fast"}}')).toEqual({
+    motion: false, actionFeedback: true, celebration: true, speed: "fast",
+  })
+  expect(() => parseEffectsConfig('{"effects":{"actionFeedback":"off"}}')).toThrow("Invalid effects settings")
 })

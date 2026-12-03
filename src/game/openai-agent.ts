@@ -1,52 +1,52 @@
-import { AgentError, type AgentDecision, type PlayerAgent, type TokenUsage } from "./agent"
-import { parseAction, pokerInstructions } from "./model-action"
-import { normalizeModelBaseUrl, type HttpModelConfig } from "./model-config"
+import { AgentError, readTokenUsage, type AgentDecision, type PlayerAgent } from "./agent"
+import { buildPokerPrompt, parseAction } from "./model-action"
+import { normalizeModelBaseUrl, validateRequestOptions, type HttpModelConfig, type RequestOptions } from "./model-config"
 import type { PlayerObservation } from "./views"
-
-const prompt = pokerInstructions
-  + ' Return exactly one JSON object, such as {"action":"raise","to":120} or {"action":"check"}. No Markdown or explanation.'
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 }
 
-function readUsage(value: unknown): TokenUsage | undefined {
+function readUsage(value: unknown) {
   const usage = object(value)
   if (!usage) return
-  const tokens = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined
-  const promptTokens = tokens(usage.prompt_tokens)
-  const completionTokens = tokens(usage.completion_tokens)
-  const totalTokens = tokens(usage.total_tokens)
-  if (promptTokens === undefined && completionTokens === undefined && totalTokens === undefined) return
-  return { promptTokens, completionTokens, totalTokens }
+  return readTokenUsage({
+    promptTokens: usage.prompt_tokens, completionTokens: usage.completion_tokens,
+    reasoningTokens: object(usage.completion_tokens_details)?.reasoning_tokens ?? usage.reasoning_tokens,
+    totalTokens: usage.total_tokens,
+  })
 }
 
 export class OpenAICompatibleAgent implements PlayerAgent {
   readonly #endpoint: string
   readonly #model: string
   readonly #apiKey?: string
-  readonly #thinking?: HttpModelConfig["thinking"]
+  readonly #options: RequestOptions
+  readonly #strategyPrompt?: string
 
-  constructor(config: Pick<HttpModelConfig, "baseUrl" | "model" | "allowInsecureHttp" | "thinking">, apiKey?: string) {
+  constructor(config: Pick<HttpModelConfig, "baseUrl" | "model" | "allowInsecureHttp" | "thinking" | "requestOptions" | "strategyPrompt">, apiKey?: string) {
     this.#endpoint = `${normalizeModelBaseUrl(config.baseUrl, config.allowInsecureHttp)}/chat/completions`
     this.#model = config.model
     this.#apiKey = apiKey
-    this.#thinking = config.thinking
+    const options = validateRequestOptions(config.requestOptions)
+    this.#options = { ...(config.thinking ? { thinking: { type: config.thinking } } : {}), ...structuredClone(options) }
+    this.#strategyPrompt = config.strategyPrompt
   }
 
   async decide(observation: PlayerObservation, signal: AbortSignal): Promise<AgentDecision> {
     signal.throwIfAborted()
+    const prompt = buildPokerPrompt(observation, this.#strategyPrompt)
     let response: Response
     try {
       response = await fetch(this.#endpoint, {
         method: "POST", signal, redirect: "error",
         headers: { "Content-Type": "application/json", ...(this.#apiKey ? { Authorization: `Bearer ${this.#apiKey}` } : {}) },
         body: JSON.stringify({
+          ...this.#options,
           model: this.#model, stream: false,
-          ...(this.#thinking === undefined ? {} : { thinking: { type: this.#thinking } }),
           messages: [
-            { role: "system", content: prompt },
-            { role: "user", content: JSON.stringify(observation) },
+            { role: "system", content: prompt.protocol },
+            { role: "user", content: prompt.input },
           ],
         }),
       })

@@ -1,8 +1,9 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { AgentError, type PlayerAgent } from "./agent"
-import { parseAction, pokerInstructions } from "./model-action"
+import { AgentError, readTokenUsage, type PlayerAgent } from "./agent"
+import { buildPokerPrompt, parseAction } from "./model-action"
+import type { CodexModelConfig } from "./model-config"
 import type { PlayerObservation } from "./views"
 
 const actionSchema = {
@@ -15,10 +16,49 @@ const actionSchema = {
   additionalProperties: false,
 }
 
+async function readDecision(stream: ReadableStream<Uint8Array<ArrayBuffer>>, signal: AbortSignal) {
+  const reader = stream.pipeThrough(new TextDecoderStream()).getReader()
+  const cancelled = () => { void reader.cancel().catch(() => {}) }
+  signal.addEventListener("abort", cancelled, { once: true })
+  let partial = ""
+  let output: unknown
+  try {
+    for (;;) {
+      signal.throwIfAborted()
+      const { done, value } = await reader.read()
+      if (done) return
+      const lines = (partial + value).split("\n")
+      partial = lines.pop() ?? ""
+      for (const line of lines) {
+        let event
+        try {
+          event = JSON.parse(line)
+        } catch {
+          continue
+        }
+        if (event?.type === "item.completed" && event.item?.type === "agent_message") output = event.item.text
+        if (event?.type === "turn.failed") throw new AgentError("provider-error")
+        if (event?.type !== "turn.completed") continue
+
+        const usage = readTokenUsage({
+          promptTokens: event.usage?.input_tokens, completionTokens: event.usage?.output_tokens,
+          reasoningTokens: event.usage?.reasoning_output_tokens, totalTokens: event.usage?.total_tokens,
+        })
+        const action = parseAction(output, true)
+        if (!action) throw new AgentError("parse-error", usage)
+        return usage ? { ...action, usage } : action
+      }
+    }
+  } finally {
+    signal.removeEventListener("abort", cancelled)
+    reader.releaseLock()
+  }
+}
+
 export class CodexAgent implements PlayerAgent {
   private readonly binary: string
 
-  constructor(private readonly model: string, binary = Bun.which("codex")) {
+  constructor(private readonly config: Pick<CodexModelConfig, "model" | "strategyPrompt" | "requestOptions">, binary = Bun.which("codex")) {
     if (!binary) throw new Error("Install Codex CLI to use this opponent")
     this.binary = binary
   }
@@ -26,38 +66,44 @@ export class CodexAgent implements PlayerAgent {
   async decide(observation: PlayerObservation, signal: AbortSignal) {
     signal.throwIfAborted()
     let workspace: string | undefined
+    let stop: (() => void) | undefined
+    const cleanup = async () => {
+      if (workspace) await rm(workspace, { recursive: true, force: true }).catch(() => {})
+    }
     try {
       workspace = await mkdtemp(join(tmpdir(), "aceace-codex-"))
       const schema = join(workspace, "action.schema.json")
-      const result = join(workspace, "action.json")
       await writeFile(schema, JSON.stringify(actionSchema))
       signal.throwIfAborted()
 
-      const prompt = `${pokerInstructions} Return one JSON action with to set to null for fold, check or call. Do not use tools.\n\n${JSON.stringify(observation)}`
+      const prompt = buildPokerPrompt(observation, this.config.strategyPrompt, true)
+      const effort = this.config.requestOptions?.reasoning_effort ?? "low"
       const process = Bun.spawn([
-        this.binary, "exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
+        this.binary, "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
         "--sandbox", "read-only", "--disable", "shell_tool", "--disable", "unified_exec", "--enable", "skip_host_skill_discovery",
         "-c", 'approval_policy="never"', "-c", 'web_search="disabled"', "-c", "project_doc_max_bytes=0",
-        "-c", 'model_reasoning_effort="low"', `--model=${this.model}`,
-        "--output-schema", schema, "--output-last-message", result, "-",
+        "-c", `model_reasoning_effort=${JSON.stringify(effort)}`, `--model=${this.config.model}`, "--output-schema", schema, "-",
       ], {
-        cwd: workspace, stdin: new Blob([prompt]), stdout: "ignore", stderr: "ignore", signal, killSignal: "SIGKILL",
+        cwd: workspace, stdin: new Blob([`${prompt.protocol}\n\n${prompt.input}`]), stdout: "pipe", stderr: "ignore",
+        signal, killSignal: "SIGTERM",
       })
-      const status = await process.exited
+      stop = () => {
+        if (process.exitCode === null) process.kill("SIGTERM")
+        const deadline = setTimeout(() => { if (process.exitCode === null) process.kill("SIGKILL") }, 500)
+        void process.exited.then(cleanup, cleanup).finally(() => clearTimeout(deadline))
+      }
+      const decision = await readDecision(process.stdout, signal)
       signal.throwIfAborted()
-      if (status !== 0) throw new AgentError("provider-error")
-
-      const output = await readFile(result, "utf8").catch(() => undefined)
-      signal.throwIfAborted()
-      const action = parseAction(output, true)
-      if (!action) throw new AgentError("parse-error")
-      return action
+      // Codex reports the final action and usage before it finishes shutting down.
+      if (decision) return decision
+      throw new AgentError(process.exitCode === 0 ? "parse-error" : "provider-error")
     } catch (error) {
       signal.throwIfAborted()
       if (error instanceof AgentError) throw error
       throw new AgentError("provider-error")
     } finally {
-      if (workspace) await rm(workspace, { recursive: true, force: true }).catch(() => {})
+      if (stop) stop()
+      else await cleanup()
     }
   }
 }

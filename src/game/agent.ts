@@ -10,7 +10,13 @@ export function isTimeoutMs(value: unknown): value is number {
 export interface TokenUsage {
   readonly promptTokens?: number
   readonly completionTokens?: number
+  readonly reasoningTokens?: number
   readonly totalTokens?: number
+}
+
+export function readTokenUsage(counts: Partial<Record<keyof TokenUsage, unknown>>): TokenUsage | undefined {
+  const known = Object.entries(counts).filter(([, value]) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
+  return known.length ? Object.fromEntries(known) : undefined
 }
 
 export type AgentDecision = Action & { readonly usage?: TokenUsage }

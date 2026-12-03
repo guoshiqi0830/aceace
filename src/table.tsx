@@ -13,7 +13,8 @@ import type { TablePlayer, TableView } from "./game/views"
 import { matchResult } from "./match-result"
 import { actionShortcut, isAmountEditKey, needsAllInConfirmation, type ActionMenu } from "./player-input"
 import { seatIsFeatured, tableFits } from "./table-layout"
-import { animatedBoardCard, animationLabel, type AnimationSpeed } from "./table-animation"
+import { animatedBoardCard, animatedPot, animationLabel, isAllIn, type AnimationSpeed } from "./table-animation"
+import { defaultEffects, type EffectsConfig } from "./effects-config"
 import { useTableMotion, type TableAnchors } from "./table-replay"
 import { chips, colors, decisionLabel, seatName } from "./table-theme"
 import { wagerPresets } from "./wager-presets"
@@ -23,6 +24,7 @@ const slots = [0, 1, 2, 3, 4]
 export function PokerTable(props: {
   controller: GameController
   speed: AnimationSpeed
+  effects?: EffectsConfig
   cycleSpeed: () => void
   onLobby: () => void
 }) {
@@ -77,7 +79,10 @@ export function PokerTable(props: {
         setOpening({ handId: start.handId, stacks })
       }
       const speed = props.speed
-      presentation.play(next.batch, speed === "off" ? undefined : (event, view, signal) => motion.play(event, view, signal, speed))
+      const effects = props.effects ?? defaultEffects
+      const handOpening = opening()
+      presentation.play(next.batch, speed === "off" ? undefined : (event, view, signal) =>
+        motion.play(event, view, signal, speed, effects, event.handId === handOpening?.handId ? handOpening.stacks : undefined))
     }
     if (!next.table) {
       presentation.cancel()
@@ -388,6 +393,11 @@ export function PokerTable(props: {
     const effect = motion.frame()?.effect
     return hand()?.result ?? (effect?.kind === "award" && effect.result.reason === "showdown" ? effect.result : null)
   }
+  const borderColor = () => {
+    const effect = motion.frame()?.effect
+    if (effect?.kind === "chips" && effect.feedback && effect.event.type === "action-taken" && isAllIn(effect.event)) return colors.gold
+    return effect?.kind === "award" && effect.win?.level === "Huge Win" ? colors.gold : colors.border
+  }
   const boardCard = (slot: number) => animatedBoardCard(motion.frame(), slot, hand()?.board[slot])
 
   const history = () => (
@@ -428,7 +438,7 @@ export function PokerTable(props: {
               </box>
               <box flexGrow={1} minHeight={0} flexDirection="row" gap={1}>
                 <Show when={!viewingHistory()} fallback={history()}>
-                  <box flexGrow={1} minWidth={0} border borderStyle="rounded" borderColor={colors.border}
+                  <box flexGrow={1} minWidth={0} border borderStyle="rounded" borderColor={borderColor()}
                     alignItems="center" justifyContent="space-around" backgroundColor={colors.felt}>
                     <Show when={hand()}>
                       {(current) => (
@@ -444,7 +454,7 @@ export function PokerTable(props: {
                               </text>
                               <box ref={box => { anchors.pot = box }}>
                                 <text fg={colors.gold} bg={colors.panel} attributes={TextAttributes.BOLD}>
-                                  {` ● ${current().result ? `${chips(current().result!.pot)} AWARDED` : `POT ${chips(current().pot)}`} `}
+                                  {` ● ${current().result ? `${chips(current().result!.pot)} AWARDED` : `POT ${chips(animatedPot(motion.frame(), current().pot))}`} `}
                                 </text>
                               </box>
                             </box>

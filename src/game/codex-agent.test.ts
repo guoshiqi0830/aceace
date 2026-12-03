@@ -22,6 +22,8 @@ async function withFakeCli(run: (binary: string, marker: string) => Promise<void
       const args = process.argv.slice(2)
       const prompt = await Bun.stdin.text()
       await Bun.write(${JSON.stringify(marker)}, process.cwd())
+      const emit = event => console.log(JSON.stringify(event))
+      const answer = content => emit({type:"item.completed",item:{type:"agent_message",text:JSON.stringify(content)}})
       ${body}
     `)
     await chmod(binary, 0o700)
@@ -31,43 +33,56 @@ async function withFakeCli(run: (binary: string, marker: string) => Promise<void
   }
 }
 
+async function expectWorkspaceCleaned(marker: string) {
+  const path = join(await Bun.file(marker).text(), "action.schema.json")
+  for (let attempt = 0; attempt < 100 && await Bun.file(path).exists(); attempt++) await Bun.sleep(10)
+  expect(await Bun.file(path).exists()).toBe(false)
+}
+
 test("loads a Codex entry without HTTP credentials and preserves default HTTP entries", () => {
   const catalog = parseModelCatalog(JSON.stringify({ models: [
-    { id: "codex", name: "Codex", model: "example", provider: "codex", timeoutMs: 30000 },
+    { id: "codex", name: "Codex", model: "example", provider: "codex", timeoutMs: 30000, requestOptions: { reasoning_effort: "none" } },
     { id: "http", name: "HTTP", model: "example", baseUrl: "http://localhost/v1" },
     { id: "mixed", name: "Mixed", model: "example", provider: "codex", apiKeyEnv: "TEST_KEY" },
+    { id: "wrong-options", name: "Mixed", model: "example", provider: "codex", requestOptions: { temperature: 0.7 } },
   ] }))
   expect(catalog.models.map(model => [model.id, model.provider])).toEqual([["codex", "codex"], ["http", "openai-compatible"]])
-  expect(catalog.issues).toHaveLength(1)
+  expect(catalog.models[0]).toMatchObject({ requestOptions: { reasoning_effort: "none" } })
+  expect(catalog.issues).toHaveLength(2)
 })
 
 test("passes only the observation to an isolated CLI and parses the structured action", async () => {
   const player = observation()
   await withFakeCli(async (binary, marker) => {
-    const agent = new CodexAgent("fixture", binary)
-    expect(await agent.decide(player, new AbortController().signal)).toEqual({ type: "call" })
-    const workspace = await Bun.file(marker).text()
-    expect(await Bun.file(join(workspace, "action.json")).exists()).toBe(false)
+    const agent = new CodexAgent({ model: "fixture", strategyPrompt: "Call more often.", requestOptions: { reasoning_effort: "none" } }, binary)
+    expect(await agent.decide(player, AbortSignal.timeout(4000))).toEqual({
+      type: "call", usage: { promptTokens: 18, completionTokens: 10, reasoningTokens: 0 },
+    })
+    await expectWorkspaceCleaned(marker)
   }, `
     const data = JSON.parse(prompt.split("\\n\\n")[1])
-    if (JSON.stringify(data) !== ${JSON.stringify(JSON.stringify(player))}) process.exit(1)
+    if (data.strategyPrompt !== "Call more often." || JSON.stringify(data.observation) !== ${JSON.stringify(JSON.stringify(player))}) process.exit(1)
     if (!args.includes("--model=fixture") || !args.includes("--ephemeral") || !args.includes("--ignore-user-config")
+      || !args.includes('model_reasoning_effort="none"') || !args.includes("--json")
       || args[args.indexOf("--sandbox") + 1] !== "read-only") process.exit(2)
     const schema = await Bun.file(args[args.indexOf("--output-schema") + 1]).json()
     if (schema.additionalProperties !== false) process.exit(3)
-    await Bun.write(args[args.indexOf("--output-last-message") + 1], JSON.stringify({ action:"call", to:null }))
+    emit({type:"item.completed", item:{type:"reasoning",text:'{"action":"fold","to":null}'}})
+    answer({ action:"call", to:null })
+    emit({type:"turn.completed",usage:{input_tokens:18,output_tokens:10,reasoning_output_tokens:0}})
+    await Bun.sleep(15000)
   `)
 })
 
 test("rejects malformed Codex output and kills a cancelled process", async () => {
   await withFakeCli(async (binary) => {
-    const agent = new CodexAgent("fixture", binary)
+    const agent = new CodexAgent({ model: "fixture" }, binary)
     await expect(agent.decide(observation(), new AbortController().signal)).rejects.toThrow("parse-error")
-  }, `await Bun.write(args[args.indexOf("--output-last-message") + 1], JSON.stringify({action:"raise", to:null}))`)
+  }, `answer({action:"raise", to:null}); emit({type:"turn.completed"})`)
 
   await withFakeCli(async (binary, marker) => {
     const abort = new AbortController()
-    const agent = new CodexAgent("fixture", binary)
+    const agent = new CodexAgent({ model: "fixture" }, binary)
     const result = agent.decide(observation(), abort.signal).catch(error => error)
     try {
       for (let attempt = 0; attempt < 150 && !(await Bun.file(marker).exists()); attempt++) await Bun.sleep(10)
@@ -76,7 +91,6 @@ test("rejects malformed Codex output and kills a cancelled process", async () =>
       abort.abort()
     }
     expect(await result).toBe(abort.signal.reason)
-    const workspace = await Bun.file(marker).text()
-    expect(await Bun.file(join(workspace, "action.schema.json")).exists()).toBe(false)
+    await expectWorkspaceCleaned(marker)
   }, `await Bun.sleep(10000)`)
 })
