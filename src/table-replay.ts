@@ -82,9 +82,11 @@ const chipInks = [RGBA.fromHex(colors.gold), RGBA.fromHex(colors.ink), RGBA.from
 
 class TableMotion extends Renderable {
   private current: MotionFrame | null = null
+  private readonly chipPaths = new Map<SeatId, { player: Point; pot: Point }>()
   anchors?: TableAnchors
 
   set frame(frame: MotionFrame | null) {
+    if (frame?.effect !== this.current?.effect) this.chipPaths.clear()
     this.current = frame
     this.requestRender()
   }
@@ -123,10 +125,14 @@ class TableMotion extends Renderable {
     const seat = seats.get(seatId)
     if (!pot || !seat?.chips) return
     const side = seat.lower ? 1 : -1
-    const playerPoint = beside(seat.chips, side)
-    const potPoint = beside(pot, side)
-    const from = intoPot ? playerPoint : potPoint
-    const to = intoPot ? potPoint : playerPoint
+    let path = this.chipPaths.get(seatId)
+    if (!path) {
+      // Rolling numbers can change the width of both layout boxes during a move.
+      path = { player: beside(seat.chips, side), pot: beside(pot, side) }
+      this.chipPaths.set(seatId, path)
+    }
+    const from = intoPot ? path.player : path.pot
+    const to = intoPot ? path.pot : path.player
     const obstacles = [pot, ...board, ...Array.from(seats.values()).flatMap(item => [item.chips, item.label, ...item.cards])]
     const count = chipCount(amount, bigBlind, accent)
     for (let index = count - 1; index >= 0; index--) {

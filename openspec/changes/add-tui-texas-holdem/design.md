@@ -40,11 +40,13 @@ Presentation 维护临时视觉状态，依序播放当前事件批次。优先�
 
 首版适配器用 `fetch` 发送无状态的非流式 `POST {baseUrl}/chat/completions`，使用 `model` 和 `messages` 传入观察数据和动作格式，从 `choices[0].message.content` 读取 JSON。响应形如 `{"action":"raise","to":120}` 或 `{"action":"check"}`，也可包在单个 Markdown JSON 代码块中。模型适配器校验响应结构，引擎校验动作在本轮是否可用。 [Chat Completions API](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
 
-启动时读取可选的本地 `models.json`，也可通过 `ACEACE_MODELS_FILE` 指定。每个模型条目包含唯一的 `id`、`name`、`baseUrl`、`model`、可选的 `apiKeyEnv` 和可选的 `timeoutMs`。界面按座位选择配置，激活时才解析对应凭据。`baseUrl` 包含服务所需的 API 路径前缀，例如 `https://api.openai.com/v1`。地址接受 HTTP(S)，禁止内嵌凭据和自动跟随重定向。认证使用对应环境变量提供的 Bearer 密钥。`timeoutMs` 是独立的正整数毫秒配置，省略时使用 15,000 毫秒默认值。
+启动时优先读取统一 `aceace.json`，也可用 `ACEACE_CONFIG_FILE` 指定。缺少该文件时按旧入口读取 `models.json` 和 `effects.json`，把旧模型的策略迁移到同名玩家档案。Settings 保存时校验磁盘版本，以同目录临时文件原子提交，旧文件仍可单独使用。加载错误时内置机器人始终可用。
+
+模型保存连接、推理设置和凭据变量名，玩家档案保存名称、引用的模型 ID 和可选策略。开赛时复制所选档案、模型和视觉设置，凭据只用于创建该座位的适配器。同一档案可以在两个座位各创建一个 Agent。基址包含服务需要的 API 前缀，HTTP 需要遵守回环及显式允许规则，重定向直接拒绝。超时省略时使用 15,000 毫秒默认值。
 
 控制器在动作提交成功时记录来源。正常模型响应记为模型决策，失败分为非法动作、响应解析失败、请求超时和服务异常。失败记录与实际提交的系统兜底动作通过同一回合关联，便于从行动历史区分模型主动弃牌和系统兜底弃牌。控制器记录结构化分类，模型原文和凭据留在适配器边界内。
 
-HTTP 适配器按模型传递可选请求参数，认证和核心协议字段仍由程序设置。Codex 适配器通过本机 CLI 接入同一座位接口，从完成事件读取结构化动作和用量。两种适配器共享 Prompt 构建逻辑，将固定规则、可选策略和当前行动者的观察数据分开组织。
+HTTP 适配器传递可选推理参数，认证和核心协议字段由程序设置。请求仅供单个扑克动作，禁用工具和额外候选。实验性 Codex 适配器通过受限环境变量启动本机 CLI，从完成事件读取结构化动作和用量。CLI 的只读模式限制写入，登录文件和其他可读文件的访问仍取决于 CLI 及系统权限。两种适配器共享 Prompt 构建逻辑，将固定规则、可选策略和当前行动者的观察数据分开组织。
 
 ### 回合调度与取消
 

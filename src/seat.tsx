@@ -7,7 +7,7 @@ import type { TablePlayer, TableView } from "./game/views"
 import type { HandResult } from "./holdem/engine"
 import { actionFeedback, animatedHoleCard, animatedStack, isAllIn, type MotionFrame } from "./table-animation"
 import type { SeatAnchors } from "./table-replay"
-import { chips, colors, handRank, signedChips, visibleActionLabel } from "./table-theme"
+import { chips, colors, handRank, seatAction, signedChips, visibleActionLabel } from "./table-theme"
 
 export function Seat(props: {
   player: TablePlayer
@@ -48,7 +48,7 @@ export function Seat(props: {
     return folding() ? colors.panel : undefined
   }
   const position = () => props.player.seatId === props.hand.dealerSeat ? "D/SB" : "BB"
-  const lastAction = () => props.view.history.findLast(entry => entry.seatId === props.player.seatId)
+  const lastAction = () => seatAction(props.view.history, props.player.seatId, props.hand.street)
   const lastDecision = () => {
     const entry = lastAction()
     return entry ? decisionForAction(entry, props.decisions) : undefined

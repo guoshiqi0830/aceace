@@ -96,6 +96,8 @@ describe("model catalog", () => {
     for (const requestOptions of [
       { model: "secret" }, { messages: ["secret"] }, { stream: true }, { stream_options: {} },
       { instructions: "secret" }, { extensions: [{ extra_headers: { Authorization: "secret" } }] },
+      { n: 2 }, { tools: [] }, { tool_choice: "auto" }, { web_search_options: {} }, { audio: {} },
+      { extension: { tool_declarations: [] } }, { candidate_count: 3 }, { modalities: ["audio"] },
       { apiKey: "secret" }, JSON.parse('{"__proto__":{}}'), [],
     ]) {
       const parsed = parseModelCatalog(JSON.stringify({ models: [model, { ...model, id: "bad", requestOptions }] }))
@@ -274,6 +276,23 @@ describe("Chat Completions adapter", () => {
     } finally {
       server.stop(true)
       target.stop(true)
+    }
+  })
+
+  test("accepts only a single response choice with no tool calls", async () => {
+    const plain = { message: { content: '{"action":"fold"}' } }
+    let choices: object[] = [plain, plain]
+    const server = serve(() => Response.json({ choices }))
+    try {
+      const agent = new OpenAICompatibleAgent({ baseUrl: server.url.href, model: "local", requestOptions: { n: 1 } })
+      const decide = () => agent.decide(observation(), new AbortController().signal)
+      await expect(decide()).rejects.toMatchObject({ kind: "parse-error" })
+      choices = [{ message: { ...plain.message, tool_calls: [{ id: "fake" }] } }]
+      await expect(decide()).rejects.toMatchObject({ kind: "parse-error" })
+      choices = [{ message: { ...plain.message, tool_calls: [] } }]
+      expect(await decide()).toEqual({ type: "fold" })
+    } finally {
+      server.stop(true)
     }
   })
 

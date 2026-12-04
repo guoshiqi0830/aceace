@@ -1,6 +1,6 @@
 import type { DecisionRecord, SeatLabel } from "./game/controller"
 import type { PublicAction } from "./game/views"
-import type { LegalAction, SeatId } from "./holdem/engine"
+import type { LegalAction, SeatId, Street } from "./holdem/engine"
 
 export const colors = {
   background: "#101A16", felt: "#193D2E", panel: "#17261E", border: "#3C5F4B",
@@ -20,11 +20,16 @@ export function actionLabel(action: LegalAction): string {
 }
 
 export function visibleActionLabel(entry: PublicAction): string {
-  if (entry.stack === 0 && entry.amount > 0) return `All-in +${chips(entry.amount)}`
   const { action } = entry
-  if ("to" in action) return `${title(action.type)} to ${chips(action.to)}`
-  if (action.type === "call") return `Call ${chips(entry.amount)}`
+  const prefix = entry.stack === 0 && entry.amount > 0 ? "All-in " : ""
+  if ("to" in action) return `${prefix}${title(action.type)} to ${chips(action.to)}`
+  if (action.type === "call") return `${prefix}Call ${chips(entry.amount)}`
   return title(action.type)
+}
+
+export function seatAction(history: readonly PublicAction[], seatId: SeatId, street: Street) {
+  const last = history.findLast(entry => entry.seatId === seatId)
+  if (last && (last.street === street || last.action.type === "fold" || last.stack === 0 && last.amount > 0)) return last
 }
 
 export function decisionLabel(decision: DecisionRecord, seats: readonly SeatLabel[]): string {

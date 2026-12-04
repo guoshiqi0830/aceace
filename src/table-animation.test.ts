@@ -7,6 +7,7 @@ import { projectEvents, projectTable, type Viewpoint } from "./game/views"
 import { standardDeck, type Card } from "./holdem/cards"
 import { HoldemEngine, type ActionInput } from "./holdem/engine"
 import { actionFeedback, animatedBoardCard, animatedHoleCard, animatedPot, animatedStack, animationFor, isAllIn, movingHoleCard, nextAnimationSpeed } from "./table-animation"
+import { seatAction, visibleActionLabel } from "./table-theme"
 
 function setup(viewpoint: Viewpoint) {
   const top: Card[] = ["Kh", "As", "Kd", "Ad", "8c", "2h", "3d", "7s", "8d", "9s", "9h", "Tc"]
@@ -184,4 +185,26 @@ test("effects file accepts independent switches and defaults omitted values", ()
     motion: false, actionFeedback: true, celebration: true, speed: "fast",
   })
   expect(() => parseEffectsConfig('{"effects":{"actionFeedback":"off"}}')).toThrow("Invalid effects settings")
+})
+
+test("seat actions expire when the street changes while all-in and fold retain their actual types", () => {
+  const viewpoint = { kind: "spectator" } as const
+  const game = setup(viewpoint)
+  const call = game.submit({ type: "call" })
+  const check = game.submit({ type: "check" })
+  const history = projectEvents([...call.events, ...check.events], viewpoint, "preflop")
+    .filter(event => event.type === "action-taken")
+  expect(seatAction(history, "one", "preflop")?.action.type).toBe("call")
+  expect(seatAction(history, "one", "flop")).toBeUndefined()
+  const fold = game.submit({ type: "fold" })
+  const folded = projectEvents(fold.events, viewpoint, "flop").filter(event => event.type === "action-taken")
+  expect(seatAction(folded, "two", "river")?.action.type).toBe("fold")
+
+  const shove = setup(viewpoint)
+  const raise = shove.submit({ type: "all-in" })
+  const called = shove.submit({ type: "call" })
+  const allIns = projectEvents([...raise.events, ...called.events], viewpoint, "preflop").filter(event => event.type === "action-taken")
+  expect(seatAction(allIns, "one", "river")?.action).toEqual({ type: "raise", to: 1000 })
+  expect(seatAction(allIns, "two", "river")?.action).toEqual({ type: "call" })
+  expect(allIns.map(visibleActionLabel)).toEqual(["All-in Raise to 1,000", "All-in Call 990"])
 })

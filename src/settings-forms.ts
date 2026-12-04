@@ -1,0 +1,131 @@
+import { localProfile, nextConfigId, updateModel, updatePlayer, type GameConfig, type ModelConnection, type PlayerProfile } from "./config"
+import { DEFAULT_TIMEOUT_MS } from "./game/agent"
+import { object } from "./game/model-config"
+
+export type SettingsForm = {
+  readonly kind: "model" | "player"
+  readonly originalId: string | null
+  readonly values: Readonly<Record<string, string>>
+  readonly legacyThinking?: "enabled" | "disabled"
+}
+
+export interface FormField {
+  readonly key: string
+  readonly label: string
+  readonly multiline?: boolean
+  readonly choices?: readonly { value: string; label: string }[]
+}
+
+export function modelForm(config: GameConfig, model?: ModelConnection, copy = false): SettingsForm {
+  const originalId = model && !copy ? model.id : null
+  const id = originalId ?? nextConfigId(model ? `${model.id}-copy` : "new-model", config.models.map(row => row.id))
+  const http = model?.provider === "openai-compatible" ? model : undefined
+  const { reasoning_effort, temperature, max_tokens, max_completion_tokens, ...remaining } = http?.requestOptions ?? {}
+  const extra: Record<string, unknown> = { ...remaining }
+  const { reasoning_effort: effort } = model?.requestOptions ?? {}
+  // Unusual extension values stay editable in the raw options.
+  const numberField = (key: string, value: unknown) => {
+    if (typeof value === "number") return String(value)
+    if (value !== undefined) Object.assign(extra, { [key]: value })
+    return ""
+  }
+  const reasoning = typeof effort === "string" ? effort : ""
+  if (reasoning_effort !== undefined && typeof reasoning_effort !== "string") extra.reasoning_effort = reasoning_effort
+  const temperatureText = numberField("temperature", temperature)
+  const maxTokensText = numberField("max_tokens", max_tokens)
+  const maxCompletionText = numberField("max_completion_tokens", max_completion_tokens)
+  return {
+    kind: "model", originalId, legacyThinking: http?.thinking,
+    values: {
+      id, name: model ? model.name + (copy ? " (copy)" : "") : "", provider: model?.provider ?? "openai-compatible",
+      model: model?.model ?? "", timeoutMs: String(model?.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+      baseUrl: http?.baseUrl ?? "", apiKeyEnv: http?.apiKeyEnv ?? "", insecure: http?.allowInsecureHttp ? "yes" : "no",
+      reasoning, temperature: temperatureText, maxTokens: maxTokensText, maxCompletion: maxCompletionText,
+      requestOptions: Object.keys(extra).length ? JSON.stringify(extra, null, 2) : "",
+    },
+  }
+}
+
+export function playerForm(config: GameConfig, player?: PlayerProfile, copy = false): SettingsForm {
+  const originalId = player && !copy ? player.id : null
+  return {
+    kind: "player", originalId,
+    values: {
+      id: originalId ?? nextConfigId(player ? `${player.id}-copy` : "new-player", [localProfile.id, ...config.players.map(row => row.id)]),
+      name: player ? player.name + (copy ? " (copy)" : "") : "",
+      modelId: player?.modelId ?? "",
+      strategyPrompt: player?.strategyPrompt ?? "",
+    },
+  }
+}
+
+const identity: readonly FormField[] = [{ key: "id", label: "ID" }, { key: "name", label: "Display name" }]
+const reasoningField: FormField = { key: "reasoning", label: "Reasoning effort" }
+
+export function formFields(form: SettingsForm, config: GameConfig): readonly FormField[] {
+  if (form.kind === "player") return [
+    ...identity,
+    { key: "modelId", label: "Model", choices: [
+      { value: "", label: "Local Bot" }, ...config.models.map(model => ({ value: model.id, label: `${model.name} (${model.id})` })),
+    ] },
+    { key: "strategyPrompt", label: "Strategy (LLM)", multiline: true },
+  ]
+  const common = [
+    ...identity,
+    { key: "provider", label: "Provider", choices: [
+      { value: "openai-compatible", label: "HTTP · OpenAI-compatible" }, { value: "codex", label: "Codex · Experimental" },
+    ] },
+    { key: "model", label: "Model ID" }, { key: "timeoutMs", label: "Timeout (ms)" }, reasoningField,
+  ]
+  if (form.values.provider === "codex") return common
+  return [
+    ...common.slice(0, 4),
+    { key: "baseUrl", label: "Base URL" }, { key: "apiKeyEnv", label: "Credential variable" },
+    { key: "insecure", label: "Allow remote HTTP", choices: [{ value: "no", label: "No" }, { value: "yes", label: "Yes" }] },
+    ...common.slice(4),
+    { key: "temperature", label: "Temperature" }, { key: "maxTokens", label: "Max tokens" },
+    { key: "maxCompletion", label: "Max completion tokens" },
+    { key: "requestOptions", label: "Extra options (JSON)", multiline: true },
+  ]
+}
+
+function optionalNumber(text: string, label: string, integer = false): number | undefined {
+  if (!text.trim()) return
+  const value = Number(text)
+  if (!Number.isFinite(value) || value < 0 || integer && (!Number.isSafeInteger(value) || value === 0)) {
+    throw new Error(`${label}: enter a valid ${integer ? "positive integer" : "number"}`)
+  }
+  return value
+}
+
+export function applyForm(config: GameConfig, form: SettingsForm): GameConfig {
+  const values = form.values
+  if (form.kind === "player") return updatePlayer(config, form.originalId, {
+    id: values.id.trim(), name: values.name, modelId: values.modelId || null, strategyPrompt: values.strategyPrompt,
+  })
+
+  const common = { id: values.id.trim(), name: values.name, model: values.model, timeoutMs: optionalNumber(values.timeoutMs, "Timeout", true) }
+  const reasoning = values.reasoning.trim()
+  if (values.provider === "codex") return updateModel(config, form.originalId, {
+    ...common, provider: "codex", requestOptions: reasoning ? { reasoning_effort: reasoning } : undefined,
+  })
+  let extra: unknown
+  try { extra = values.requestOptions.trim() ? JSON.parse(values.requestOptions) : {} }
+  catch { throw new Error("Extra options must be a JSON object") }
+  if (!object(extra)) throw new Error("Extra options must be a JSON object")
+  const options: Record<string, unknown> = {
+    ...extra,
+    ...(reasoning ? { reasoning_effort: reasoning } : {}),
+  }
+  const numeric = [
+    ["temperature", optionalNumber(values.temperature, "Temperature")],
+    ["max_tokens", optionalNumber(values.maxTokens, "Max tokens", true)],
+    ["max_completion_tokens", optionalNumber(values.maxCompletion, "Max completion tokens", true)],
+  ] as const
+  for (const [key, value] of numeric) if (value !== undefined) options[key] = value
+  return updateModel(config, form.originalId, {
+    ...common, provider: values.provider, baseUrl: values.baseUrl, apiKeyEnv: values.apiKeyEnv.trim() || undefined,
+    allowInsecureHttp: values.insecure === "yes" || undefined, thinking: form.legacyThinking,
+    requestOptions: Object.keys(options).length ? options : undefined,
+  })
+}

@@ -3,7 +3,7 @@ import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { HoldemEngine } from "../holdem/engine"
-import { CodexAgent } from "./codex-agent"
+import { CodexAgent, type CodexTiming } from "./codex-agent"
 import { parseModelCatalog } from "./model-config"
 import { observePlayer } from "./views"
 
@@ -54,12 +54,27 @@ test("loads a Codex entry without HTTP credentials and preserves default HTTP en
 test("passes only the observation to an isolated CLI and parses the structured action", async () => {
   const player = observation()
   await withFakeCli(async (binary, marker) => {
-    const agent = new CodexAgent({ model: "fixture", strategyPrompt: "Call more often.", requestOptions: { reasoning_effort: "none" } }, binary)
-    expect(await agent.decide(player, AbortSignal.timeout(4000))).toEqual({
-      type: "call", usage: { promptTokens: 18, completionTokens: 10, reasoningTokens: 0 },
-    })
+    const previous = process.env.ACEACE_FAKE_PROVIDER_SECRET
+    process.env.ACEACE_FAKE_PROVIDER_SECRET = "parent-process-only"
+    const timings: CodexTiming[] = []
+    const agent = new CodexAgent({ model: "fixture", strategyPrompt: "Call more often.", requestOptions: { reasoning_effort: "none" } },
+      binary, timing => timings.push(timing))
+    try {
+      expect(await agent.decide(player, AbortSignal.timeout(4000))).toEqual({
+        type: "call", usage: { promptTokens: 18, completionTokens: 10, reasoningTokens: 0 },
+      })
+    } finally {
+      if (previous === undefined) delete process.env.ACEACE_FAKE_PROVIDER_SECRET
+      else process.env.ACEACE_FAKE_PROVIDER_SECRET = previous
+    }
+    expect(timings).toHaveLength(1)
+    const { spawnToFirstEventMs, firstEventToDecisionMs, totalMs } = timings[0]
+    expect(spawnToFirstEventMs).toBeGreaterThan(0)
+    expect(firstEventToDecisionMs).toBeGreaterThanOrEqual(0)
+    expect(totalMs).toBeGreaterThanOrEqual(spawnToFirstEventMs + firstEventToDecisionMs)
     await expectWorkspaceCleaned(marker)
   }, `
+    if (!process.env.PATH || !process.env.HOME || process.env.ACEACE_FAKE_PROVIDER_SECRET !== undefined) process.exit(4)
     const data = JSON.parse(prompt.split("\\n\\n")[1])
     if (data.strategyPrompt !== "Call more often." || JSON.stringify(data.observation) !== ${JSON.stringify(JSON.stringify(player))}) process.exit(1)
     if (!args.includes("--model=fixture") || !args.includes("--ephemeral") || !args.includes("--ignore-user-config")

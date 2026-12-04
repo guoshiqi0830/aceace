@@ -1,6 +1,6 @@
 # AceAce
 
-AceAce 是一款终端里的双人无限注德州扑克。每席以 1,000 虚拟筹码开赛，盲注固定为 5/10。大厅的 **Play** 用于人机对战，**Watch** 用于 AI 对战观战。每个 AI 座位可以选内置 Local Bot 或已配置的外部模型。
+AceAce 是一款终端里的双人无限注德州扑克。每席以 1,000 虚拟筹码开赛，盲注固定为 5/10。大厅的 **Play** 用于人机对战，**Watch** 用于 AI 对战观战。每个 AI 座位可以选择内置 Local Bot 或一个玩家档案。
 
 ## 启动
 
@@ -11,49 +11,49 @@ bun install
 bun run start
 ```
 
-内置 Bot 支持离线对战。在大厅用 `↑`、`↓` 或 `Tab` 选字段，`←`、`→` 切换模式和模型，`Enter` 开赛。AI 观战默认最多 20 手，人机默认不限。上限可填正整数或留空。只有已结算的手牌计数，比赛结束时会显示最终筹码和结束原因。
+内置 Bot 支持离线对战。在大厅用 `↑`、`↓` 或 `Tab` 选字段，`←`、`→` 切换菜单和玩家档案，`Enter` 确认。AI 观战默认最多 20 手，人机默认不限。上限可填正整数或留空。只有已结算的手牌计数，比赛结束时会显示最终筹码和结束原因。
 
-## 外部模型配置
+## Settings 与配置迁移
 
-### Codex CLI
+从大厅选 **Settings** 并按 `Enter`。用 `Tab` 切换 General、Models、Players、Configuration，方向键选行，`Enter` 编辑。编辑多行策略时，`Enter` 换行，`F2` 应用字段。再次按 `F2` 将档案应用到草稿，回到列表后按 `F2` 保存配置。退出有改动的草稿时，界面会提示保存、放弃或继续编辑。
 
-将 Codex 示例条目加入 `models.json` 的 `models`，然后在大厅将 **Opponent** 或观战座位切换到 **Codex Luna**。AceAce 用本机 `codex exec` 请求每个行动，使用 CLI 的现有登录。首次使用请运行 `codex login`，也可用 `codex login status` 检查登录状态。Codex 条目使用 `provider: "codex"`，配置中省略 `baseUrl` 和 `apiKeyEnv`。 [模型示例](models.example.json)
+统一配置默认是仓库根目录的 `aceace.json`，可通过 `ACEACE_CONFIG_FILE` 指定路径。文件存在时优先使用。文件缺失时，从 `ACEACE_MODELS_FILE` 或 `models.json` 读取模型，并从 `ACEACE_EFFECTS_FILE` 或 `effects.json` 读取特效。每个旧模型会生成一个同名玩家档案，原策略移入档案。首次保存会写入统一配置，旧文件仍可单独编辑和使用。配置发生外部改动时，在 Configuration 中重载后再保存。 [统一配置示例](aceace.example.json) · [旧模型格式](models.example.json) · [旧特效格式](effects.example.json)
+
+`models` 保存连接和推理参数，`players` 保存显示名称、`modelId` 和可选的多行 `strategyPrompt`。多个档案可引用同一个模型。内置 Local Bot 随时可选，手工定义的离线档案使用 `"modelId": null`。General 可调整 `game.effects` 和 `human.name`。开赛会为每个座位复制所选档案和连接设置。
+
+### Codex CLI（实验性）
+
+在 Models 里选择 Codex Provider，填写本机 CLI 支持的模型 ID，并在 Players 建立关联档案。首次使用可在终端运行 `codex login`，用 `codex login status` 查看状态。Codex 通过临时目录执行单次 `codex exec`，只继承运行和定位本机登录所需的一组环境变量。游戏不会读取登录凭据内容。CLI 仍可访问其用户权限和只读沙箱允许访问的内容，完整信息隔离尚未验证。
 
 Codex 的 `requestOptions` 支持 `reasoning_effort`，默认 `"low"`。可以改为 `"none"`，可用档位取决于所选模型。
 
 ### OpenAI 兼容的 HTTP 服务
 
-复制 [models.example.json](models.example.json) 到仓库目录下的 `models.json`，也可通过 `ACEACE_MODELS_FILE` 指向其他文件。DeepSeek 示例使用 `deepseek-flash` 并关闭思考模式。本地服务的 `your-local-model` 需替换为实际模型 ID。
-
-```sh
-cp -n models.example.json models.json
-bun run start
-```
+在 Models 中配置服务，将凭据设为环境变量名。为了对战时获取该变量，在启动 AceAce 的 shell 中设置对应环境变量。无认证本地服务可以省略凭据变量。
 
 | 字段 | 用途 |
 | --- | --- |
 | `id` | 配置的唯一 ID，允许字母、数字、下划线、连字符和点 |
-| `name` | 大厅和牌桌上的显示名称 |
+| `name` | 模型的显示名称。大厅和牌桌以玩家档案名称为主 |
 | `baseUrl` | 服务的 HTTPS 基址，包含服务需要的路径前缀。对 `localhost`、`127.0.0.1`、`[::1]` 也可使用 HTTP。程序会追加 `/chat/completions` |
 | `allowInsecureHttp` | 可选。设为 `true` 才允许该模型使用非回环 HTTP 地址 |
 | `model` | 请求中发送的实际模型 ID |
 | `apiKeyEnv` | 保存 API Key 的环境变量名。无认证服务可省略。程序在选中该模型开赛时读取对应环境变量 |
 | `requestOptions` | 可选。提供模型支持的 `reasoning_effort`、`temperature`、`max_tokens`、`max_completion_tokens` 或供应商扩展字段 |
 | `thinking` | 兼容旧配置中的 `"disabled"` 和 `"enabled"`，同一条目的 `requestOptions.thinking` 优先 |
-| `strategyPrompt` | 可选的策略偏好，HTTP 和 Codex 均可使用 |
 | `timeoutMs` | 单次决策的超时毫秒数，省略时为 15,000 |
 
-为需要认证的模型在启动游戏的 shell 中设置对应环境变量，例如 `DEEPSEEK_API_KEY`。配置文件缺失、条目无效或缺少密钥时，仍可改选 Local Bot。修改配置后重新启动 AceAce 以加载新配置。
+Models 只显示凭据状态。当前原型使用已有环境变量或 Codex CLI 登录。配置文件缺失、条目无效或缺少密钥时，仍可改选 Local Bot。
 
 HTTP 明文传输 API Key 和牌局数据，网络上的其他方可能读取或篡改这些内容。非回环服务请优先使用 HTTPS，只在可信环境内为确有需要的服务显式启用 `allowInsecureHttp`。AceAce 拒绝重定向。
 
-HTTP 适配器只发送已配置的额外参数。`model`、`messages`、`stream` 由 AceAce 设置，认证使用 `apiKeyEnv`。参数受到服务拒绝时走正常失败流程，单次决策只发一次请求。给同一个模型设置不同的配置 ID 和 `strategyPrompt`，即可选择不同的策略。每次请求带上当前座位可见的整手行动历史。
+HTTP 适配器只发送已配置的额外参数。`model`、`messages`、`stream` 由 AceAce 设置，认证使用 `apiKeyEnv`。参数受到服务拒绝时走正常失败流程，单次决策只发一次请求。给同一个模型建立不同的玩家档案和 `strategyPrompt`，即可选择不同的策略。每次请求带上当前座位可见的整手行动历史。
 
 模型服务需要支持非流式 Chat Completions 和单个 JSON 动作。遇到超时、HTTP 错误、解析错误或非法动作时，系统能过牌就过牌，否则弃牌。历史中用 `!` 标记兜底动作。牌桌显示最近决策的耗时及供应商返回的用量。`in`、`out`、`think`、`total` 分别表示输入、输出、推理和总 Token，缺失的指标会省略。
 
 ## 牌桌特效
 
-默认开启移动、动作反馈和获胜庆祝。复制示例到仓库根目录的 `effects.json` 后，可分别调整三个开关和初始速度，也可用 `ACEACE_EFFECTS_FILE` 指向其他路径。重新启动后加载配置。 [特效示例](effects.example.json)
+默认开启移动、动作反馈和获胜庆祝。可在 Settings 的 General 配置，也可编辑统一配置中的 `game.effects`。以下为 `game` 部分的示例。
 
 ```json
 {

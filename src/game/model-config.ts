@@ -37,19 +37,25 @@ export interface ModelCatalog {
 
 export const DEFAULT_MODEL_FILE = "models.json"
 
-function object(value: unknown): value is Record<string, unknown> {
+export function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
 }
 
-function safeText(value: unknown): value is string {
+export function safeText(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0 && !/[\x00-\x1f\x7f-\x9f]/.test(value)
 }
 
-function validId(value: unknown): value is string {
+export function validId(value: unknown): value is string {
   return typeof value === "string" && /^[\w][\w.-]*$/.test(value)
 }
 
 const protocolFields = new Set(["model", "messages", "stream", "streamoptions", "input", "prompt", "system", "instructions", "extrabody"])
+const nonPokerFields = new Set([
+  "tools", "builtintools", "toolchoice", "paralleltoolcalls", "toolconfig", "tooldeclarations", "enabletools",
+  "functions", "functioncall", "websearch", "websearchoptions", "plugins", "modalities", "audio",
+  "responsemodalities", "previousresponseid", "conversation",
+])
+const candidateFields = new Set(["numreturnsequences", "candidatecount", "bestof", "n"])
 const credentialFields = new Set([
   "authorization", "proxyauthorization", "headers", "header", "extraheaders", "requestheaders", "httpheaders",
   "apikey", "xapikey", "apikeyenv", "accesstoken", "bearertoken", "authtoken", "credentials", "auth",
@@ -69,7 +75,8 @@ export function validateRequestOptions(value: unknown): RequestOptions | undefin
     seen.add(entry)
     for (const [key, field] of Object.entries(entry)) {
       const name = optionKey(key)
-      if ((entry === value && protocolFields.has(name)) || credentialFields.has(name)) {
+      const multipleCandidates = candidateFields.has(name) && field !== 1
+      if (entry === value && protocolFields.has(name) || multipleCandidates || credentialFields.has(name) || nonPokerFields.has(name)) {
         throw new Error("requestOptions contains a reserved field")
       }
       if (field === null || typeof field === "boolean" || typeof field === "string" || typeof field === "number" && Number.isFinite(field)) continue
@@ -96,9 +103,10 @@ export function normalizeModelBaseUrl(value: unknown, allowInsecureHttp?: boolea
   return url.href.replace(/\/+$/, "")
 }
 
-function parseModel(value: unknown): ModelConfig | string {
+export function parseModel(value: unknown): ModelConfig | string {
   if (!object(value) || !validId(value.id)) return "invalid ID"
   if (!safeText(value.name) || !safeText(value.model)) return "invalid name or model"
+  if (Object.keys(value).some(key => key !== "apiKeyEnv" && credentialFields.has(optionKey(key)))) return "use a credential reference"
   const timeoutMs = value.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : value.timeoutMs
   if (!isTimeoutMs(timeoutMs)) return "invalid timeoutMs"
   if (value.strategyPrompt !== undefined && typeof value.strategyPrompt !== "string") return "invalid strategyPrompt"
@@ -146,14 +154,17 @@ export function parseModelCatalog(content: string): ModelCatalog {
     return { models: [], issues: ["Model file contains invalid JSON"] }
   }
   if (!object(config) || !Array.isArray(config.models)) return { models: [], issues: ["Model file must contain a models array"] }
+  return parseModels(config.models)
+}
 
+export function parseModels(entries: readonly unknown[]): ModelCatalog {
   const ids = new Map<string, number>()
-  for (const value of config.models) {
+  for (const value of entries) {
     if (object(value) && validId(value.id)) ids.set(value.id, (ids.get(value.id) ?? 0) + 1)
   }
   const models: ModelConfig[] = []
   const issues: string[] = []
-  for (const [index, value] of config.models.entries()) {
+  for (const [index, value] of entries.entries()) {
     const duplicate = object(value) && validId(value.id) && (ids.get(value.id) ?? 0) > 1
     const model = duplicate ? "duplicate ID" : parseModel(value)
     if (typeof model === "string") issues.push(`Model entry ${index + 1}: ${model}`)

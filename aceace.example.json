@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "game": {
+    "effects": {
+      "motion": true,
+      "actionFeedback": true,
+      "celebration": true,
+      "speed": "normal"
+    }
+  },
+  "models": [
+    {
+      "id": "deepseek",
+      "name": "DeepSeek Flash",
+      "provider": "openai-compatible",
+      "baseUrl": "https://api.deepseek.com",
+      "model": "deepseek-flash",
+      "apiKeyEnv": "DEEPSEEK_API_KEY",
+      "timeoutMs": 30000,
+      "requestOptions": {
+        "thinking": { "type": "disabled" },
+        "max_tokens": 512
+      }
+    },
+    {
+      "id": "codex",
+      "name": "Codex Luna",
+      "provider": "codex",
+      "model": "gpt-6-luna",
+      "timeoutMs": 60000,
+      "requestOptions": {
+        "reasoning_effort": "low"
+      }
+    }
+  ],
+  "players": [
+    {
+      "id": "shark",
+      "name": "The Shark",
+      "modelId": "deepseek",
+      "strategyPrompt": "Prefer aggressive value bets.\nAdjust to the opponent's public actions this hand."
+    },
+    {
+      "id": "rock",
+      "name": "The Rock",
+      "modelId": "deepseek",
+      "strategyPrompt": "Prefer lower variance and bet for clear value."
+    },
+    {
+      "id": "luna",
+      "name": "Luna",
+      "modelId": "codex"
+    }
+  ],
+  "human": {
+    "name": "You"
+  }
+}

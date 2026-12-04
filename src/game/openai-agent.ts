@@ -69,8 +69,11 @@ export class OpenAICompatibleAgent implements PlayerAgent {
     signal.throwIfAborted()
     if (payload?.error) throw new AgentError("provider-error")
     const usage = readUsage(payload?.usage)
-    const first = Array.isArray(payload?.choices) ? object(payload.choices[0]) : undefined
-    const action = parseAction(object(first?.message)?.content)
+    const first = Array.isArray(payload?.choices) && payload.choices.length === 1 ? object(payload.choices[0]) : undefined
+    const message = object(first?.message)
+    const calls = message?.tool_calls
+    const hasToolCalls = Array.isArray(calls) ? calls.length > 0 : calls != null
+    const action = hasToolCalls || message?.function_call != null ? undefined : parseAction(message?.content)
     if (!action) throw new AgentError("parse-error", usage)
     return usage ? { ...action, usage } : action
   }

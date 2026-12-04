@@ -1,0 +1,50 @@
+import { localProfile, type GameConfig, type ModelConnection, type PlayerProfile } from "../config"
+import { DEFAULT_TIMEOUT_MS } from "./agent"
+import { LocalBot } from "./bot"
+import { CodexAgent } from "./codex-agent"
+import type { SeatController } from "./controller"
+import { resolveModelKey } from "./model-config"
+import { OpenAICompatibleAgent } from "./openai-agent"
+
+export interface MatchSelection {
+  readonly mode: "human" | "spectator"
+  readonly firstPlayer: string
+  readonly secondPlayer: string
+  readonly maxHands: number | null
+}
+
+type SeatSetup = { type: "human"; name: string } | { type: "agent"; profile: PlayerProfile; model?: ModelConnection }
+
+export function captureMatchSetup(config: GameConfig, selection: MatchSelection) {
+  function agent(id: string): SeatSetup {
+    const profile = id === localProfile.id ? localProfile : config.players.find(row => row.id === id)
+    if (!profile) throw new Error("Choose an available player profile")
+    const model = config.models.find(row => row.id === profile.modelId)
+    if (profile.modelId !== null && !model) throw new Error("This player's model is unavailable")
+    return { type: "agent", profile, model }
+  }
+
+  const seats: [SeatSetup, SeatSetup] = [
+    selection.mode === "human" ? { type: "human", name: config.human.name } : agent(selection.firstPlayer),
+    agent(selection.secondPlayer),
+  ]
+  return structuredClone({ seats, effects: config.game.effects, maxHands: selection.maxHands })
+}
+
+export function createMatchSeats(setup: ReturnType<typeof captureMatchSetup>): [SeatController, SeatController] {
+  function seat(entry: SeatSetup, seatId: string): SeatController {
+    if (entry.type === "human") return { ...entry, seatId }
+    const { profile, model } = entry
+    if (!model) return { type: "agent", seatId, name: profile.name, agent: new LocalBot(undefined, 280), timeoutMs: DEFAULT_TIMEOUT_MS }
+    const config = { ...model, strategyPrompt: profile.strategyPrompt }
+    return {
+      type: "agent", seatId, name: profile.name, modelId: model.id, timeoutMs: model.timeoutMs,
+      agent: config.provider === "codex" ? new CodexAgent(config) : new OpenAICompatibleAgent(config, resolveModelKey(config)),
+    }
+  }
+  const first = seat(setup.seats[0], "one")
+  const second = seat(setup.seats[1], "two")
+  if (first.name !== second.name) return [first, second]
+  const local = first.name === localProfile.name && setup.seats.every(row => row.type === "agent" && row.profile.id === localProfile.id)
+  return [{ ...first, name: `${first.name} ${local ? "" : "#"}1` }, { ...second, name: `${second.name} ${local ? "" : "#"}2` }]
+}
