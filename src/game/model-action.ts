@@ -9,9 +9,11 @@ export function buildPokerPrompt(observation: PlayerObservation, strategyPrompt?
   const format = nullableTo
     ? ' Return one JSON action with to set to null for fold, check or call. Do not use tools.'
     : ' Return exactly one JSON object, such as {"action":"raise","to":120} or {"action":"check"}. No Markdown or explanation.'
+  const { memory, ...current } = observation
+  const memoryRule = memory ? " Memory summarizes completed hands. Use it alongside the current observation and legal actions." : ""
   return {
-    protocol: pokerInstructions + strategyRule + format,
-    input: JSON.stringify(strategyPrompt ? { strategyPrompt, observation } : observation),
+    protocol: pokerInstructions + strategyRule + memoryRule + format,
+    input: JSON.stringify(memory || strategyPrompt ? { strategyPrompt, memory, observation: current } : current),
   }
 }
 

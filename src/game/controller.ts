@@ -1,5 +1,7 @@
 import type { Action, ActionInput, HoldemEngine, SeatId, Submission, Transition } from "../holdem/engine"
-import { AgentError, isTimeoutMs, type AgentDecision, type DecisionFailure, type PlayerAgent, type TokenUsage } from "./agent"
+import { AgentError, isTimeoutMs, readTokenUsage, type AgentDecision, type DecisionFailure, type PlayerAgent, type TokenUsage } from "./agent"
+import { MatchHistory } from "./match-history"
+import type { MemorySettings } from "./memory-settings"
 import { observePlayer, projectEvents, projectTable, type PlayerObservation, type TableView, type Viewpoint, type VisibleGameEvent } from "./views"
 
 export type GamePhase = "ready" | "presenting" | "player" | "agent" | "settling" | "between-hands" | "match-ended" | "exited"
@@ -26,11 +28,12 @@ export interface SeatLabel {
   readonly name: string
   readonly type: "human" | "agent"
   readonly modelId?: string
+  readonly memoryEnabled?: boolean
 }
 
 export type SeatController = Pick<SeatLabel, "seatId" | "name"> & (
   | { readonly type: "human" }
-  | { readonly type: "agent"; readonly agent: PlayerAgent; readonly timeoutMs: number; readonly modelId?: string }
+  | { readonly type: "agent"; readonly agent: PlayerAgent; readonly timeoutMs: number; readonly modelId?: string; readonly memory?: MemorySettings }
 )
 
 type AgentSeat = Extract<SeatController, { type: "agent" }>
@@ -41,6 +44,7 @@ export interface DecisionRecord extends TurnIdentity {
   readonly requestId?: number
   readonly modelId?: string
   readonly elapsedMs?: number
+  readonly rememberedHands?: number
   readonly failure?: DecisionFailure
   readonly usage?: TokenUsage
 }
@@ -88,6 +92,7 @@ interface PendingDecision {
   readonly seat: AgentSeat
   readonly abort: AbortController
   readonly started: number
+  readonly rememberedHands?: number
   clearDeadline: () => void
 }
 
@@ -110,6 +115,19 @@ function sameTurn(left: TurnIdentity, right: TurnIdentity | null): boolean {
     && left.actionVersion === right.actionVersion && left.seatId === right.seatId
 }
 
+function candidateAction(decision?: AgentDecision): Action | null {
+  switch (decision?.type) {
+    case "fold":
+    case "check":
+    case "call":
+      return { type: decision.type }
+    case "bet":
+    case "raise":
+      return Number.isFinite(decision.to) ? { type: decision.type, to: decision.to } : null
+    default: return null
+  }
+}
+
 let lastMatchId = 0
 
 export class GameController {
@@ -117,6 +135,7 @@ export class GameController {
   readonly #clock: GameClock
   #state: GameState
   #engine: HoldemEngine | null = null
+  #history: MatchHistory | null = null
   #pending: PendingDecision | null = null
   #scheduled: { matchId: number; cancel: () => void } | null = null
   #batchId = 0
@@ -139,7 +158,9 @@ export class GameController {
     this.#state = {
       matchId: 0, phase: "ready", table: null, batch: null,
       viewpoint: humans.length ? { kind: "player", seatId: humans[0].seatId } : { kind: "spectator" },
-      seats: options.seats.map((seat) => ({ seatId: seat.seatId, name: seat.name, type: seat.type, modelId: seat.type === "agent" ? seat.modelId : undefined })),
+      seats: options.seats.map(seat => ({ seatId: seat.seatId, name: seat.name, type: seat.type,
+        ...(seat.type === "agent" ? { modelId: seat.modelId, memoryEnabled: seat.memory?.enabled } : {}),
+      })),
       playback: humans.length ? "manual" : "playing", thinking: false, confirmLobby: false,
       completedHands: 0, maxHands, endReason: null, decisions: [],
     }
@@ -147,6 +168,10 @@ export class GameController {
 
   getState(): GameState {
     return structuredClone(this.#state)
+  }
+
+  getMatchHistory() {
+    return this.#history?.snapshot() ?? null
   }
 
   getDecisionWait(): DecisionWait | null {
@@ -177,6 +202,7 @@ export class GameController {
       ...this.#state, matchId: ++lastMatchId, completedHands: 0, endReason: null, decisions: [],
       playback: this.#state.viewpoint.kind === "player" ? "manual" : this.#viewportAvailable ? "playing" : "paused",
     }
+    this.#history = new MatchHistory(initial, this.#state.seats, this.#state.maxHands)
     return this.#publishTransition(first, projectTable(initial, this.#state.viewpoint, []))
   }
 
@@ -300,13 +326,16 @@ export class GameController {
     if (!turn || seat?.type !== "agent") return
     const observation = observePlayer(this.#engine.getSnapshot(), turn.seatId, table.history)
     if (!observation) return
+    const memory = seat.memory && this.#history?.memoryFor(seat.seatId, seat.memory)
     const request: PendingDecision = {
       id: ++this.#requestId, turn, seat, abort: new AbortController(), started: this.#clock.now(), clearDeadline: () => {},
+      rememberedHands: memory?.recentHands.length,
     }
     this.#pending = request
+    this.#history?.decisionRequested({ ...turn, requestId: request.id }, request.seat.modelId)
     request.clearDeadline = this.#clock.after(seat.timeoutMs, () => this.#finishDecision(request, undefined, "timeout"))
     this.#publish({ ...this.#state, thinking: true })
-    if (this.#pending === request) void this.#decide(request, observation)
+    if (this.#pending === request) void this.#decide(request, memory ? { ...observation, memory } : observation)
   }
 
   #stopProgress(): GameState {
@@ -319,16 +348,20 @@ export class GameController {
     pending.clearDeadline()
     pending.abort.abort()
     const cancelled = { ...this.#decisionInfo(pending), source: "agent", failure: "cancelled", action: null } as const
+    this.#history?.decisionFinished(cancelled, {
+      failure: "cancelled", candidate: null, submitted: null, fallback: false, elapsedMs: cancelled.elapsedMs,
+    })
     return { ...this.#state, thinking: false, decisions: [...this.#state.decisions, cancelled] }
   }
 
   #close(phase: "ready" | "exited") {
     const stopped = this.#stopProgress()
+    if (this.#engine) this.#history?.abandon(this.#engine.getSnapshot())
     this.#engine = null
     this.#publish({ ...stopped, phase, table: null, batch: null, confirmLobby: false })
   }
 
-  #publishTransition(transition: Transition, before: TableView, record?: Omit<DecisionRecord, "action">): boolean {
+  #publishTransition(transition: Transition, before: TableView, record?: Omit<DecisionRecord, "action">, candidate: Action | null = null): boolean {
     if (!transition.ok) return false
     const { matchId, viewpoint, maxHands } = this.#state
     const events = projectEvents(transition.events, viewpoint, before.hand?.street ?? "preflop")
@@ -343,6 +376,15 @@ export class GameController {
     }
     const completedHands = this.#state.completedHands + Number(events.some(({ type }) => type === "hand-settled"))
     const endReason = transition.snapshot.winner !== null ? "bust" : maxHands !== null && completedHands >= maxHands ? "hand-limit" : null
+    const committed = events.find(event => event.type === "action-taken")
+    if (record?.requestId !== undefined && committed) {
+      const { promptTokens, completionTokens, reasoningTokens, totalTokens } = record.usage ?? {}
+      this.#history?.decisionFinished({ ...record, requestId: record.requestId }, {
+        failure: record.failure, candidate, submitted: committed.action, fallback: record.source === "fallback",
+        elapsedMs: record.elapsedMs ?? 0, usage: readTokenUsage({ promptTokens, completionTokens, reasoningTokens, totalTokens }),
+      })
+    }
+    this.#history?.accept(transition, endReason, record?.requestId)
     const table = projectTable(transition.snapshot, viewpoint, history)
     const batch = { matchId, batchId: ++this.#batchId, before, after: table, events }
     this.#publish({ ...this.#state, table, batch, completedHands, endReason, decisions, thinking: false, phase: table.hand?.result ? "settling" : "presenting" })
@@ -372,6 +414,7 @@ export class GameController {
     return {
       ...request.turn, requestId: request.id, modelId: request.seat.modelId,
       elapsedMs: Math.max(0, Math.round(this.#clock.now() - request.started)),
+      rememberedHands: request.rememberedHands,
     }
   }
 
@@ -388,10 +431,11 @@ export class GameController {
       request.abort.abort()
     }
     const info = { ...this.#decisionInfo(request), usage: decision?.usage ?? usage }
-    if (decision && this.#publishTransition(this.#engine.submit({ ...request.turn, action: decision }), table, { ...info, source: "agent" })) return
+    const candidate = candidateAction(decision)
+    if (decision && this.#publishTransition(this.#engine.submit({ ...request.turn, action: decision }), table, { ...info, source: "agent" }, candidate)) return
 
     const legal = this.#engine.getSnapshot().hand?.legalActions ?? []
     const fallback: Action = { type: legal.some(({ type }) => type === "check") ? "check" : "fold" }
-    this.#publishTransition(this.#engine.submit({ ...request.turn, action: fallback }), table, { ...info, source: "fallback", failure: failure ?? "illegal-action" })
+    this.#publishTransition(this.#engine.submit({ ...request.turn, action: fallback }), table, { ...info, source: "fallback", failure: failure ?? "illegal-action" }, candidate)
   }
 }

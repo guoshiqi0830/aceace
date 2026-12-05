@@ -1,5 +1,6 @@
 import type { Card } from "../holdem/cards"
 import type { GameEvent, MatchSnapshot, SeatId, Street } from "../holdem/engine"
+import type { SeatMemory } from "./memory"
 
 type Player = MatchSnapshot["players"][number]
 type Hand = NonNullable<MatchSnapshot["hand"]>
@@ -31,6 +32,7 @@ export interface TableView {
 }
 
 export interface PlayerObservation {
+  readonly memory?: SeatMemory
   readonly seatId: SeatId
   readonly handId: number
   readonly dealerSeat: SeatId

@@ -77,7 +77,12 @@ export class ModelConnectionTest {
     // Race the operation so tests can finish even if an adapter ignores cancellation.
     const operation = Promise.resolve().then(() => this.inspect(model, credentials, lifecycle.signal))
       .catch((): ConnectionResult => ({ status: "Failed", detail: "Provider error", elapsedMs: Math.round(performance.now() - started) }))
-    return Promise.race([aborted, operation]).finally(() => {
+    return Promise.race([aborted, operation]).then(result => {
+      const elapsed = performance.now() - started
+      if (result.status === "Cancelled" || elapsed < model.timeoutMs) return result
+      lifecycle.abort("timeout")
+      return { status: "Failed", detail: "Timeout", elapsedMs: Math.round(elapsed) } satisfies ConnectionResult
+    }).finally(() => {
       clearTimeout(timer)
       lifecycle.signal.removeEventListener("abort", onAbort)
       if (this.#active === lifecycle) this.#active = undefined

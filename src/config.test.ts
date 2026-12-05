@@ -187,3 +187,29 @@ test("settings forms use shared validation and copy provider options independent
   const backToModel = { ...local, values: { ...local.values, modelId: "flash" } }
   expect(applyForm(withCodex, backToModel).players[0].strategyPrompt).toBe(strategyPrompt)
 })
+
+test("Settings clears an inherited environment reference when editing or copying to a new address", () => {
+  const config = updateModel(defaultConfig, null, model)
+  for (const copy of [false, true]) {
+    const editor = modelForm(config, config.models[0], copy)
+    const edited = applyForm(config, { ...editor, values: { ...editor.values, baseUrl: "https://new.example/v1" } })
+    expect(edited.models.at(-1)).toMatchObject({ baseUrl: "https://new.example/v1", apiKeyEnv: undefined })
+    const sameEndpoint = applyForm(config, { ...editor, values: { ...editor.values, baseUrl: "http://LOCALHOST:8000/v1/" } })
+    expect(sameEndpoint.models.at(-1)).toMatchObject({ baseUrl: model.baseUrl, apiKeyEnv: "POKER_KEY" })
+  }
+  const specified = updateModel(config, "flash", { ...model, baseUrl: "https://new.example/v1" })
+  expect(specified.models[0]).toMatchObject({ apiKeyEnv: "POKER_KEY" })
+})
+
+test("profile memory settings have defaults, bounded values and independent Settings toggles", () => {
+  const config = updateModel(defaultConfig, null, model)
+  const entry = { id: "owl", modelId: "flash", name: "Owl", memory: { recentHands: 2, maxHistoryChars: 1400 } }
+  const valid = validateConfig({ ...config, players: [entry] })
+  expect(valid.issues).toEqual([])
+  expect(valid.data.players[0].memory).toEqual({ enabled: true, recentHands: 2, maxHistoryChars: 1400, opponentStats: true })
+  const editor = playerForm(valid.data, valid.data.players[0])
+  const edited = applyForm(valid.data, { ...editor, values: { ...editor.values, memoryEnabled: "off", opponentStats: "off" } })
+  expect(edited.players[0].memory).toEqual({ enabled: false, recentHands: 2, maxHistoryChars: 1400, opponentStats: false })
+  expect(validateConfig({ ...config, players: [{ ...entry, memory: { recentHands: 99 } }] }).issues[0]).toMatch(/recentHands/)
+  expect(validateConfig({ ...config, players: [{ ...entry, memory: { maxHistoryChars: 1 } }] }).issues[0]).toMatch(/maxHistoryChars/)
+})

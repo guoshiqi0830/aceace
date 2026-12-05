@@ -120,3 +120,20 @@ test("rejects malformed Codex output and kills a cancelled process", async () =>
     await expectWorkspaceCleaned(marker)
   }, `await Bun.sleep(10000)`)
 })
+
+test("Codex sends the same separate memory and current observation as the HTTP prompt", async () => {
+  const current = observation()
+  const memory = { completedHands: 1, omittedHands: 1, recentHands: [] }
+  await withFakeCli(async binary => {
+    const agent = new CodexAgent({ model: "fixture" }, binary)
+    expect(await agent.decide({ ...current, memory }, AbortSignal.timeout(4000))).toEqual({ type: "fold" })
+  }, `
+    const [instructions, input] = prompt.split("\\n\\n")
+    if (!instructions.includes("Memory summarizes completed hands")) process.exit(2)
+    const expected = ${JSON.stringify({ memory, observation: current })}
+    const received = JSON.parse(input)
+    if (JSON.stringify(received) !== JSON.stringify(expected)) process.exit(3)
+    answer({ action:"fold", to:null })
+    emit({type:"turn.completed"})
+  `)
+})

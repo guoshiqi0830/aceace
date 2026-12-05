@@ -88,7 +88,9 @@ export function Settings(props: {
       closeForm()
       const list = entry.kind === "model" ? next.models : next.players
       setRow(list.findIndex(item => item.id === entry.values.id.trim()) + 1)
-      say("Applied to draft")
+      const connection = entry.kind === "model" ? next.models.find(item => item.id === entry.values.id.trim()) : undefined
+      say(connection?.provider === "openai-compatible" && entry.values.credentialSource === "environment" && !connection.apiKeyEnv
+        ? "Address changed · Environment reference cleared" : "Applied to draft")
     } catch (error) { fail(error) }
   }
 

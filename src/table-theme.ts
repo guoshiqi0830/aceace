@@ -35,12 +35,14 @@ export function seatAction(history: readonly PublicAction[], seatId: SeatId, str
 export function decisionLabel(decision: DecisionRecord, seats: readonly SeatLabel[]): string {
   const name = seatName(seats, decision.seatId)
   const elapsed = decision.elapsedMs === undefined ? "" : ` · ${decision.elapsedMs} ms`
+  const enabled = seats.find(seat => seat.seatId === decision.seatId)?.memoryEnabled
+  const memory = enabled === undefined ? "" : enabled ? ` · Mem ${decision.rememberedHands ?? 0}` : " · Mem off"
   const counts = [
     ["in", decision.usage?.promptTokens], ["out", decision.usage?.completionTokens],
     ["think", decision.usage?.reasoningTokens], ["total", decision.usage?.totalTokens],
   ] as const
   const usage = counts.flatMap(([label, count]) => count === undefined ? [] : [`${label} ${chips(count)}`]).join(" · ")
-  const detail = elapsed + (usage ? ` · ${usage}` : "")
+  const detail = elapsed + memory + (usage ? ` · ${usage}` : "")
   if (decision.source === "fallback" && decision.action) return `${name} · ${decision.failure} → ${title(decision.action.type)}${detail}`
   if (decision.failure === "cancelled") return `${name} · cancelled${elapsed}`
   return `${name}${detail}`

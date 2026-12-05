@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { link, open, readFile, rename, unlink } from "node:fs/promises"
 import { basename, dirname, join, resolve } from "node:path"
 import { defaultEffects, parseEffectsConfig, validateEffects, type EffectsConfig } from "./effects-config"
+import { parseMemorySettings, type MemorySettings } from "./game/memory-settings"
 import { object, parseModel, parseModelCatalog, parseModels, safeText, validId, type ModelConfig } from "./game/model-config"
 
 export type ModelConnection = Omit<Extract<ModelConfig, { provider: "codex" }>, "strategyPrompt">
@@ -12,6 +13,7 @@ export interface PlayerProfile {
   readonly name: string
   readonly modelId: string | null
   readonly strategyPrompt?: string
+  readonly memory?: MemorySettings
 }
 
 export interface GameConfig {
@@ -104,8 +106,15 @@ function parsePlayers(entries: unknown, models: readonly ModelConnection[], issu
     } else if (entry.modelId !== null && (!validId(entry.modelId) || !modelIds.has(entry.modelId))) {
       issues.push(`${label}: model does not exist`)
     } else {
-      ids.add(entry.id)
-      players.push({ id: entry.id, name: entry.name.trim(), modelId: entry.modelId, strategyPrompt: entry.strategyPrompt?.trim() || undefined })
+      try {
+        const memory = parseMemorySettings(entry.memory)
+        ids.add(entry.id)
+        players.push({ id: entry.id, name: entry.name.trim(), modelId: entry.modelId, strategyPrompt: entry.strategyPrompt?.trim() || undefined,
+          ...(memory ? { memory } : {}),
+        })
+      } catch (error) {
+        issues.push(`${label}: ${error instanceof Error ? error.message : "invalid memory settings"}`)
+      }
     }
   }
   return players

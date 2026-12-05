@@ -138,3 +138,13 @@ test("cancellation and timeout win over late responses, and repeated starts shar
   results[2].resolve({ status: "Success", elapsedMs: 5, legal: true })
   expect(await third).toMatchObject({ status: "Success", legal: true })
 })
+
+test("an overdue response cannot win if the deadline timer is delayed", async () => {
+  const probe = new ModelConnectionTest(async () => {
+    Bun.sleepSync(40)
+    return { status: "Success", elapsedMs: 0 }
+  })
+  expect(await probe.start({ ...sessionModel, timeoutMs: 10 }, new CredentialStore())).toMatchObject({
+    status: "Failed", detail: "Timeout",
+  })
+})

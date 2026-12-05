@@ -21,7 +21,17 @@ bun run start
 
 字段无效时，保存前会要求确认。JSON 损坏时，可显式重建，原始字节会备份到同目录的 `aceace.json.damaged-*.bak`。备份可能包含旧文件中的任何内容，请按原文件的敏感程度保管。版本不兼容或文件无法读取时，仍可离线开赛，原文件禁止覆盖。保存使用同目录临时文件、文件同步和原子提交，并在提交前以 SHA-256 核对磁盘版本。其他进程若正好在最后一次核对后写入，仍有可能发生竞争。
 
-`models` 保存连接和推理参数，`players` 保存显示名称、`modelId` 和可选的多行 `strategyPrompt`。多个档案可引用同一个模型。内置 Local Bot 随时可选，手工定义的离线档案使用 `"modelId": null`，采用固定策略。General 可调整 `game.effects` 和 `human.name`。开赛会为每个座位复制所选档案和连接设置。
+`models` 保存连接和推理参数，`players` 保存显示名称、`modelId`、可选的多行 `strategyPrompt` 和记忆设置。多个档案可引用同一个模型。内置 Local Bot 随时可选，手工定义的离线档案使用 `"modelId": null`，采用固定策略。General 可调整 `game.effects` 和 `human.name`。开赛会为每个座位复制所选档案和连接设置。
+
+### 跨手牌记忆
+
+外部玩家档案默认回看最近 5 手，跨手记忆 JSON 的默认上限为 8,000 字符，使用序列化字符串长度。可在 Settings 的 Players 编辑 Memory、Recent hands 和 Opponent stats。把 `memory.enabled` 设为 `false` 会继续使用原有请求格式；把 `memory.recentHands` 设为 `0` 可只保留进度和启用的公开统计。`memory.maxHistoryChars` 可在 JSON 中设为 128–50,000。开赛锁定每个座位的设置，下一场重新积累历史。牌桌的 `Mem N` 表示最近一次决策带了 N 手历史，`Mem off` 表示该座位已关闭记忆。
+
+首手沿用原有请求格式。之后记忆可包含已结算手牌的己方底牌、公开行动、公共牌、摊牌和结果。先用明确的字段生成结构化摘要，再从最早的手牌开始省略。当前观察、合法动作和完整的本手行动历史独立于这个预算。
+
+公开统计覆盖所有已结算手牌。VPIP 和 PFR 分母为已结算手数，分别按至少主动投入一次和至少加注一次计数。Fold to Raise 分母为在同街实际回应对手加注的次数，无样本时省略。Showdown Count 按进入摊牌的手数计数。All-in Count 按曾通过动作或盲注用尽该座位筹码的手数计数。
+
+比赛事件和决策尝试保留在应用进程中。目前可验证记录顺序和记忆内容，磁盘记录功能将另行交付。
 
 ### Codex CLI（实验性）
 
@@ -33,7 +43,7 @@ Codex 的 `requestOptions` 支持 `reasoning_effort`，默认 `"low"`。可以�
 
 在 Models 中配置服务，并选择 Credential source。
 
-- **Environment** 使用 `apiKeyEnv`，在启动 AceAce 的 shell 中设置该名称对应的环境变量。
+- **Environment** 使用 `apiKeyEnv`，在启动 AceAce 的 shell 中设置该名称对应的环境变量。在 Settings 修改服务地址时，沿用的旧引用会被清除。如要为新地址使用环境变量，可在应用地址后再选择变量。手工 JSON 中的地址与引用按所填写的组合使用。
 - **Session** 使用 `"credentialSource": "session"`。应用模型条目后，在 Models 选中它，按 `K` 打开 Credential，再按 `K` 输入或粘贴。屏幕始终显示固定掩码，`Enter` 确认，`Esc` 取消。已有密钥可用 `K` 替换，用 `D` 确认清除。
 - **None** 用于无认证服务。配置省略两个凭据字段。
 
@@ -62,7 +72,7 @@ HTTP 适配器只发送已配置的额外参数。`model`、`messages`、`stream
 
 ### 测试模型连接
 
-在 Models 选择模型后按 `T`，再按 `Enter` 确认测试已保存连接或当前配置草稿。一次测试发送一手虚构牌局的单次决策请求，可能产生 API 消耗。测试复用开赛使用的 Agent，动作须通过引擎校验，页面显示脱敏结果和供应商返回的用量。测试中按 `Esc` 取消。Codex 会先检查 CLI 登录，`First event to decision` 包含 CLI 和服务端等待。
+在 Models 选择模型后按 `T`，再按 `Enter` 确认测试已保存连接或当前配置草稿。一次测试发送一手虚构牌局的单次决策请求，可能产生 API 消耗。测试复用开赛使用的 Agent，动作须通过引擎校验，页面显示脱敏结果和供应商返回的用量。测试中按 `Esc` 取消。结果页按 `R` 重新打开测试确认。Codex 会先检查 CLI 登录，`First event to decision` 包含 CLI 和服务端等待。
 
 Settings 最低支持 34×12，可通过方向键查看当前页中的条目。牌桌的最小尺寸见下文。
 

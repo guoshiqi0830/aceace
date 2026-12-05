@@ -51,13 +51,15 @@
       "id": "shark",
       "name": "The Shark",
       "modelId": "deepseek",
-      "strategyPrompt": "Prefer aggressive value bets.\nAdjust to the opponent's public actions this hand."
+      "strategyPrompt": "Prefer aggressive value bets.\nAdjust to the opponent's public actions.",
+      "memory": { "enabled": true, "recentHands": 5, "maxHistoryChars": 8000, "opponentStats": true }
     },
     {
       "id": "rock",
       "name": "The Rock",
       "modelId": "deepseek",
-      "strategyPrompt": "Prefer lower variance and bet for clear value."
+      "strategyPrompt": "Prefer lower variance and bet for clear value.",
+      "memory": { "enabled": false }
     },
     {
       "id": "luna",

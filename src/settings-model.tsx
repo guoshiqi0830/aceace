@@ -36,7 +36,7 @@ export function SettingsModel(props: {
     if (props.mode === "credential") return !session() ? "Esc Back" : props.status() === "Configured"
       ? "K Replace · D Clear · Esc Back" : "K Set key · Esc Back"
     if (running()) return "Esc Cancel test"
-    return result() ? "↑/↓ Scroll · Esc Back" : "Enter Run test · Esc Back"
+    return result() ? "R Retest · ↑/↓ Scroll · Esc Back" : "Enter Run test · Esc Back"
   }
 
   function append(text: string) {
@@ -95,6 +95,11 @@ export function SettingsModel(props: {
       return
     }
     if (props.mode !== "test") return
+    if (result() && key.name === "r") {
+      setResult(undefined)
+      setScroll(0)
+      return
+    }
     if (key.name === "return" && !running() && !result()) {
       const pending = test.start(props.model, props.credentials)
       if (!pending) return
@@ -165,7 +170,9 @@ export function SettingsModel(props: {
               </Show>
               <text fg={clear() ? colors.gold : colors.ink}>{clear() ? "Clear the session key?" : `Status · ${props.status()}`}</text>
               <Show when={session() && !clear()}>
-                <text fg={colors.muted}>{props.status() === "Configured" ? "Expires when AceAce quits" : "Enter the key for this session"}</text>
+                <text fg={colors.muted} wrapMode="none" truncate>{props.draft
+                  ? "Draft key is used for matches after Save"
+                  : props.status() === "Configured" ? "Active now · Expires when AceAce quits" : "Enter the key for this session"}</text>
               </Show>
             </>
           }>

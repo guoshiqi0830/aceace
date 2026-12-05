@@ -3,6 +3,7 @@ import { DEFAULT_TIMEOUT_MS } from "./agent"
 import { LocalBot } from "./bot"
 import { CredentialStore } from "./credentials"
 import type { SeatController } from "./controller"
+import { defaultMemory } from "./memory-settings"
 import { createModelAgent } from "./model-agent"
 
 export interface MatchSelection {
@@ -38,7 +39,7 @@ export function createMatchSeats(setup: ReturnType<typeof captureMatchSetup>, cr
     const config = { ...model, strategyPrompt: profile.strategyPrompt }
     return {
       type: "agent", seatId, name: profile.name, modelId: model.id, timeoutMs: model.timeoutMs,
-      agent: createModelAgent(config, credentials),
+      memory: { ...(profile.memory ?? defaultMemory) }, agent: createModelAgent(config, credentials),
     }
   }
   const first = seat(setup.seats[0], "one")

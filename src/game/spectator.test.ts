@@ -67,6 +67,16 @@ test("two LocalBots play continuously, then stop after the settled hand limit", 
   expect(clock.jobs.size).toBe(0)
   expect(controller.step()).toBe(false)
   expect(controller.nextHand()).toBe(false)
+  const { matchId, records, hands } = controller.getMatchHistory()!
+  expect(records.map(event => event.sequence)).toEqual(records.map((_, index) => index + 1))
+  expect(records.every(event => event.matchId === matchId)).toBe(true)
+  expect(records.filter(event => event.type === "hand-started").map(event => event.handId)).toEqual([1, 2, 3])
+  expect(hands.map(hand => hand.handId)).toEqual([1, 2, 3])
+  expect(hands[1].startingStacks).toEqual(hands[0].finalStacks)
+  expect(hands[2].net.reduce((sum, seat) => sum + seat.amount, 0)).toBe(0)
+  expect(records.at(-1)).toMatchObject({ type: "match-ended", reason: "hand-limit", stacks: hands[2].finalStacks })
+  expect(hands[0].actions.flop.length).toBeGreaterThan(0)
+  expect(hands[0].showdown).toHaveLength(2)
 })
 
 test("spectators receive no hidden cards and each agent sees only its turn and own hand", async () => {
@@ -112,6 +122,10 @@ test("pause, resume and confirmation invalidate ignored cancellation and never s
   await Promise.resolve()
   expect(controller.getState().table?.history).toEqual([])
   expect(controller.getState().decisions[0]).toMatchObject({ failure: "cancelled", action: null })
+  expect(controller.getMatchHistory()!.records.filter(event => event.type === "decision-finished")).toMatchObject([
+    { requestId: 1, failure: "cancelled", candidate: null, submitted: null, fallback: false },
+  ])
+  expect(controller.getMatchHistory()!.records.some(event => event.type === "action-taken")).toBe(false)
   expect(controller.resume()).toBe(true)
   clock.tick(5)
   expect(first.calls).toHaveLength(2)
@@ -127,7 +141,10 @@ test("pause, resume and confirmation invalidate ignored cancellation and never s
   clock.tick(5)
   expect(first.calls).toHaveLength(3)
   controller.leaveMatch()
+  const abandoned = controller.getMatchHistory()!
+  expect(abandoned.records.at(-1)).toMatchObject({ type: "match-abandoned", handId: 1 })
   controller.startMatch()
+  expect(controller.getMatchHistory()?.matchId).not.toBe(abandoned.matchId)
   present(controller)
   first.calls[2].reply({ type: "fold" })
   await Promise.resolve()
@@ -275,6 +292,12 @@ test.each([
   await Promise.resolve()
   expect(controller.getState().decisions).toHaveLength(1)
   expect(controller.getState().decisions[0]).toMatchObject({ failure, source: "fallback", action: { type: "fold" } })
+  const committed = controller.getMatchHistory()!.records.filter(event => event.type === "action-taken")
+  expect(committed).toMatchObject([{ requestId: 1, handId: 1, action: { type: "fold" } }])
+  expect(controller.getMatchHistory()!.records.filter(event => event.type === "decision-finished")).toMatchObject([
+    { requestId: 1, failure, fallback: true, actionVersion: committed[0].actionVersion,
+      candidate: failure === "illegal-action" ? { type: "raise", to: 3 } : null, submitted: { type: "fold" } },
+  ])
   expect(JSON.stringify(controller.getState())).not.toContain("private provider details")
   clock.tick(100)
   expect(controller.getState().table?.history).toHaveLength(1)
@@ -284,6 +307,7 @@ test("animation failures recover to the committed view and acknowledge only once
   const { controller, clock } = game(new DeferredAgent(), new DeferredAgent())
   controller.startMatch()
   const batch = controller.getState().batch!
+  const recorded = controller.getMatchHistory()
   const frames = [batch.before]
   const completions: number[] = []
   const presentation = new TablePresentation(view => frames.push(view), identity => {
@@ -299,6 +323,7 @@ test("animation failures recover to the committed view and acknowledge only once
   presentation.skip()
   expect(frames.at(-1)).toEqual(batch.after)
   expect(completions).toEqual([batch.batchId])
+  expect(controller.getMatchHistory()).toEqual(recorded)
   expect(clock.jobs.size).toBe(1)
   controller.exit()
 })
@@ -362,6 +387,9 @@ test("a response completing after the deadline cannot win a race with the timer 
   first.calls[0].reply({ type: "call" })
   await Promise.resolve()
   expect(controller.getState().decisions).toMatchObject([{ failure: "timeout", action: { type: "fold" }, elapsedMs: 21 }])
+  expect(controller.getMatchHistory()!.records.filter(event => event.type === "decision-finished")).toMatchObject([
+    { requestId: 1, failure: "timeout", fallback: true, submitted: { type: "fold" } },
+  ])
   expect(first.calls[0].signal.aborted).toBe(true)
   expect(clock.jobs.size).toBe(0)
   controller.exit()
