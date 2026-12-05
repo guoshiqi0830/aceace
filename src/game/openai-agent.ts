@@ -36,27 +36,31 @@ export class OpenAICompatibleAgent implements PlayerAgent {
   async decide(observation: PlayerObservation, signal: AbortSignal): Promise<AgentDecision> {
     signal.throwIfAborted()
     const prompt = buildPokerPrompt(observation, this.#strategyPrompt)
+    const body = JSON.stringify({
+      ...this.#options,
+      model: this.#model, stream: false,
+      messages: [
+        { role: "system", content: prompt.protocol },
+        { role: "user", content: prompt.input },
+      ],
+    })
     let response: Response
     try {
       response = await fetch(this.#endpoint, {
-        method: "POST", signal, redirect: "error",
+        method: "POST", signal, redirect: "manual",
         headers: { "Content-Type": "application/json", ...(this.#apiKey ? { Authorization: `Bearer ${this.#apiKey}` } : {}) },
-        body: JSON.stringify({
-          ...this.#options,
-          model: this.#model, stream: false,
-          messages: [
-            { role: "system", content: prompt.protocol },
-            { role: "user", content: prompt.input },
-          ],
-        }),
+        body,
       })
     } catch {
       signal.throwIfAborted()
-      throw new AgentError("provider-error")
+      throw new AgentError("provider-error", undefined, "network")
     }
     if (!response.ok) {
       void response.body?.cancel().catch(() => {})
-      throw new AgentError("provider-error")
+      const status = response.status
+      const issue = status === 401 || status === 403 ? "authentication" : status === 429 ? "rate-limit"
+        : status >= 400 && status < 500 ? "request-rejected" : undefined
+      throw new AgentError("provider-error", undefined, issue)
     }
 
     let payload: Record<string, unknown> | undefined

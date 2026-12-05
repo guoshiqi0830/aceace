@@ -40,6 +40,7 @@ export function modelForm(config: GameConfig, model?: ModelConnection, copy = fa
       id, name: model ? model.name + (copy ? " (copy)" : "") : "", provider: model?.provider ?? "openai-compatible",
       model: model?.model ?? "", timeoutMs: String(model?.timeoutMs ?? DEFAULT_TIMEOUT_MS),
       baseUrl: http?.baseUrl ?? "", apiKeyEnv: http?.apiKeyEnv ?? "", insecure: http?.allowInsecureHttp ? "yes" : "no",
+      credentialSource: http?.credentialSource === "session" ? "session" : http?.apiKeyEnv ? "environment" : "none",
       reasoning, temperature: temperatureText, maxTokens: maxTokensText, maxCompletion: maxCompletionText,
       requestOptions: Object.keys(extra).length ? JSON.stringify(extra, null, 2) : "",
     },
@@ -68,7 +69,7 @@ export function formFields(form: SettingsForm, config: GameConfig): readonly For
     { key: "modelId", label: "Model", choices: [
       { value: "", label: "Local Bot" }, ...config.models.map(model => ({ value: model.id, label: `${model.name} (${model.id})` })),
     ] },
-    { key: "strategyPrompt", label: "Strategy (LLM)", multiline: true },
+    ...(form.values.modelId ? [{ key: "strategyPrompt", label: "Strategy (LLM)", multiline: true }] : []),
   ]
   const common = [
     ...identity,
@@ -80,7 +81,11 @@ export function formFields(form: SettingsForm, config: GameConfig): readonly For
   if (form.values.provider === "codex") return common
   return [
     ...common.slice(0, 4),
-    { key: "baseUrl", label: "Base URL" }, { key: "apiKeyEnv", label: "Credential variable" },
+    { key: "baseUrl", label: "Base URL" },
+    { key: "credentialSource", label: "Credential source", choices: [
+      { value: "none", label: "None" }, { value: "environment", label: "Environment" }, { value: "session", label: "Session" },
+    ] },
+    ...(form.values.credentialSource === "environment" ? [{ key: "apiKeyEnv", label: "Environment variable" }] : []),
     { key: "insecure", label: "Allow remote HTTP", choices: [{ value: "no", label: "No" }, { value: "yes", label: "Yes" }] },
     ...common.slice(4),
     { key: "temperature", label: "Temperature" }, { key: "maxTokens", label: "Max tokens" },
@@ -101,7 +106,8 @@ function optionalNumber(text: string, label: string, integer = false): number | 
 export function applyForm(config: GameConfig, form: SettingsForm): GameConfig {
   const values = form.values
   if (form.kind === "player") return updatePlayer(config, form.originalId, {
-    id: values.id.trim(), name: values.name, modelId: values.modelId || null, strategyPrompt: values.strategyPrompt,
+    id: values.id.trim(), name: values.name, modelId: values.modelId || null,
+    strategyPrompt: values.modelId ? values.strategyPrompt : undefined,
   })
 
   const common = { id: values.id.trim(), name: values.name, model: values.model, timeoutMs: optionalNumber(values.timeoutMs, "Timeout", true) }
@@ -123,8 +129,11 @@ export function applyForm(config: GameConfig, form: SettingsForm): GameConfig {
     ["max_completion_tokens", optionalNumber(values.maxCompletion, "Max completion tokens", true)],
   ] as const
   for (const [key, value] of numeric) if (value !== undefined) options[key] = value
+  const apiKeyEnv = values.credentialSource === "environment" ? values.apiKeyEnv.trim() : undefined
+  if (apiKeyEnv === "") throw new Error("Enter the credential environment variable name")
   return updateModel(config, form.originalId, {
-    ...common, provider: values.provider, baseUrl: values.baseUrl, apiKeyEnv: values.apiKeyEnv.trim() || undefined,
+    ...common, provider: values.provider, baseUrl: values.baseUrl, apiKeyEnv,
+    credentialSource: values.credentialSource === "session" ? "session" : undefined,
     allowInsecureHttp: values.insecure === "yes" || undefined, thinking: form.legacyThinking,
     requestOptions: Object.keys(options).length ? options : undefined,
   })

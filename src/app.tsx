@@ -2,6 +2,7 @@ import { Show, createSignal } from "solid-js"
 import { loadConfig, localProfile, type LoadedConfig } from "./config"
 import { type EffectsConfig } from "./effects-config"
 import { GameController } from "./game/controller"
+import { CredentialStore } from "./game/credentials"
 import { captureMatchSetup, createMatchSeats, type MatchSelection } from "./game/match-setup"
 import { HoldemEngine } from "./holdem/engine"
 import { Lobby, type LobbyDraft } from "./lobby"
@@ -10,6 +11,7 @@ import { PokerTable } from "./table"
 import { nextAnimationSpeed, type AnimationSpeed } from "./table-animation"
 
 export function App(props: { initialConfig: LoadedConfig }) {
+  const credentials = new CredentialStore()
   const [loaded, setLoaded] = createSignal(props.initialConfig)
   const [playing, setPlaying] = createSignal<{ controller: GameController; effects: EffectsConfig } | null>(null)
   const [settings, setSettings] = createSignal(false)
@@ -20,6 +22,7 @@ export function App(props: { initialConfig: LoadedConfig }) {
   const cycleSpeed = () => setSpeed(nextAnimationSpeed)
 
   function applyConfig(next: LoadedConfig) {
+    credentials.retainConnections(next.data.models)
     setLoaded(next)
     setSpeed(next.data.game.effects.speed)
     const available = (id: string) => next.data.players.some(player => player.id === id) ? id : localProfile.id
@@ -29,7 +32,7 @@ export function App(props: { initialConfig: LoadedConfig }) {
   function start(selection: MatchSelection): string | undefined {
     try {
       const setup = captureMatchSetup(loaded().data, selection)
-      const seats = createMatchSeats(setup)
+      const seats = createMatchSeats(setup, credentials)
       const match = new GameController({
         seats, maxHands: setup.maxHands,
         createEngine: () => new HoldemEngine({ players: [{ seatId: seats[0].seatId, stack: 1000 }, { seatId: seats[1].seatId, stack: 1000 }] }),
@@ -47,7 +50,7 @@ export function App(props: { initialConfig: LoadedConfig }) {
         <Lobby config={loaded()} draft={lobby()} update={patch => setLobby(state => ({ ...state, ...patch }))}
           start={start} openSettings={() => setSettings(true)} speed={speed()} cycleSpeed={cycleSpeed} />
       }>
-        <Settings saved={loaded()} onUpdate={applyConfig} reload={loadConfig} onBack={() => setSettings(false)} />
+        <Settings saved={loaded()} credentials={credentials} onUpdate={applyConfig} reload={loadConfig} onBack={() => setSettings(false)} />
       </Show>
     }>
       {match => <PokerTable controller={match.controller} effects={match.effects} speed={speed()} cycleSpeed={cycleSpeed} onLobby={() => setPlaying(null)} />}

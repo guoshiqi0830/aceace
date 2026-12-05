@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { chmod, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { defaultConfig, defaultConfigPaths, deleteModel, loadConfig, saveConfig, updateModel, updatePlayer, validateConfig } from "./config"
@@ -67,13 +67,54 @@ test("validation shows safe field errors and retains valid profiles and defaults
   expect(JSON.stringify({ data, issues })).not.toContain("sample-secret")
 })
 
-test("reports unreadable JSON in the unified file and leaves the offline default available", async () => {
-  await files(async paths => {
+test("requires explicit recovery, preserves damaged bytes privately, then replaces the destination", async () => {
+  await files(async (paths, dir) => {
+    const bytes = Buffer.concat([Buffer.from('{"version":1,"human":{"name":"'), Buffer.from([0xff]), Buffer.from('"}}')])
     await writeFile(paths.models, JSON.stringify({ models: [model] }))
-    await writeFile(paths.config, "{")
-    expect(await loadConfig(paths)).toMatchObject({
-      source: "config", data: defaultConfig, issues: ["Configuration file contains invalid JSON"],
+    await writeFile(paths.config, bytes)
+    const damaged = await loadConfig(paths)
+    expect(damaged).toMatchObject({
+      source: "config", status: "damaged", data: defaultConfig, issues: ["Configuration file contains invalid JSON"],
     })
+    await expect(saveConfig(damaged, defaultConfig, "confirm-invalid")).rejects.toThrow("backup and rebuild")
+    expect(await readFile(paths.config)).toEqual(bytes)
+    expect((await readdir(dir)).some(name => name.endsWith(".bak"))).toBe(false)
+    const recovered = await saveConfig(damaged, defaultConfig, "rebuild-damaged")
+    expect(recovered.status).toBe("ready")
+    expect(await loadConfig(paths)).toEqual(recovered)
+    const backup = (await readdir(dir)).find(name => name.endsWith(".bak"))!
+    expect(await readFile(join(dir, backup))).toEqual(bytes)
+    expect((await stat(join(dir, backup))).mode & 0o777).toBe(0o600)
+  })
+})
+
+test("blocks incompatible and unreadable versions even when recovery is explicitly requested", async () => {
+  await files(async paths => {
+    const future = '{"version":2,"future":{"keep":true}}'
+    await writeFile(paths.config, future)
+    const newer = await loadConfig(paths)
+    expect(newer).toMatchObject({ status: "incompatible", data: defaultConfig })
+    await expect(saveConfig(newer, defaultConfig, "rebuild-damaged")).rejects.toThrow("Unsupported configuration version")
+    // The destination is classified again independently of the caller's status.
+    await expect(saveConfig({ ...newer, status: "ready" }, defaultConfig)).rejects.toThrow("Unsupported configuration version")
+    expect(await readFile(paths.config, "utf8")).toBe(future)
+    await rm(paths.config)
+    await mkdir(paths.config)
+    const unreadable = await loadConfig(paths)
+    expect(unreadable.status).toBe("unreadable")
+    await expect(saveConfig(unreadable, defaultConfig, "rebuild-damaged")).rejects.toThrow("Save is blocked")
+  })
+})
+
+test("requires confirmation at the data layer before discarding invalid fields", async () => {
+  await files(async paths => {
+    const previous = '{"version":1,"models":[{"name":"Incomplete"}],"human":{"name":"Keep me"}}'
+    await writeFile(paths.config, previous)
+    const invalid = await loadConfig(paths)
+    expect(invalid.status).toBe("invalid")
+    await expect(saveConfig(invalid, invalid.data)).rejects.toThrow("Confirm saving")
+    expect(await readFile(paths.config, "utf8")).toBe(previous)
+    expect((await saveConfig(invalid, invalid.data, "confirm-invalid")).data.human.name).toBe("Keep me")
   })
 })
 
@@ -140,4 +181,9 @@ test("settings forms use shared validation and copy provider options independent
   const strategyPrompt = "Be patient.\nWatch the pot size."
   const edited = applyForm(withCodex, { ...player, values: { ...player.values, name: "Night Owl", modelId: "flash-copy", strategyPrompt } })
   expect(edited.players[0]).toMatchObject({ modelId: "flash-copy", strategyPrompt })
+  const local = { ...player, values: { ...player.values, name: "Local Owl", strategyPrompt } }
+  expect(formFields(local, withCodex).some(field => field.key === "strategyPrompt")).toBe(false)
+  expect(applyForm(withCodex, local).players[0].strategyPrompt).toBeUndefined()
+  const backToModel = { ...local, values: { ...local.values, modelId: "flash" } }
+  expect(applyForm(withCodex, backToModel).players[0].strategyPrompt).toBe(strategyPrompt)
 })

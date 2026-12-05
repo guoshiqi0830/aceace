@@ -3,7 +3,7 @@ import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { HoldemEngine } from "../holdem/engine"
-import { CodexAgent, type CodexTiming } from "./codex-agent"
+import { checkCodexLogin, CodexAgent, type CodexTiming } from "./codex-agent"
 import { parseModelCatalog } from "./model-config"
 import { observePlayer } from "./views"
 
@@ -49,6 +49,17 @@ test("loads a Codex entry without HTTP credentials and preserves default HTTP en
   expect(catalog.models.map(model => [model.id, model.provider])).toEqual([["codex", "codex"], ["http", "openai-compatible"]])
   expect(catalog.models[0]).toMatchObject({ requestOptions: { reasoning_effort: "none" } })
   expect(catalog.issues).toHaveLength(2)
+})
+
+test("checks Codex login by exit status and hides CLI output", async () => {
+  await withFakeCli(async binary => {
+    await expect(checkCodexLogin(new AbortController().signal, binary)).resolves.toBeUndefined()
+  }, `if (args.join(" ") !== "login status") process.exit(2); console.log("fixture login output")`)
+  await withFakeCli(async binary => {
+    await expect(checkCodexLogin(new AbortController().signal, binary)).rejects.toMatchObject({
+      message: "provider-error", providerIssue: "cli-login",
+    })
+  }, `console.error("fixture login output"); process.exit(1)`)
 })
 
 test("passes only the observation to an isolated CLI and parses the structured action", async () => {

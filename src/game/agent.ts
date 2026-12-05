@@ -26,9 +26,10 @@ export interface PlayerAgent {
 }
 
 export type DecisionFailure = "timeout" | "provider-error" | "parse-error" | "illegal-action" | "cancelled"
+export type ProviderIssue = "authentication" | "request-rejected" | "rate-limit" | "network" | "cli-missing" | "cli-login"
 
 export class AgentError extends Error {
-  constructor(readonly kind: "provider-error" | "parse-error", readonly usage?: TokenUsage) {
+  constructor(readonly kind: "provider-error" | "parse-error", readonly usage?: TokenUsage, readonly providerIssue?: ProviderIssue) {
     super(kind)
   }
 }

@@ -31,6 +31,26 @@ function codexEnvironment(): Record<string, string> {
   return env
 }
 
+export async function checkCodexLogin(signal: AbortSignal, binary = Bun.which("codex")) {
+  signal.throwIfAborted()
+  if (!binary) throw new AgentError("provider-error", undefined, "cli-missing")
+  const process = Bun.spawn([binary, "login", "status"], {
+    env: codexEnvironment(), signal, killSignal: "SIGTERM",
+    stdin: "ignore", stdout: "ignore", stderr: "ignore",
+  })
+  let deadline: ReturnType<typeof setTimeout> | undefined
+  const kill = () => { deadline = setTimeout(() => { if (process.exitCode === null) process.kill("SIGKILL") }, 500) }
+  signal.addEventListener("abort", kill, { once: true })
+  try {
+    const code = await process.exited
+    signal.throwIfAborted()
+    if (code !== 0) throw new AgentError("provider-error", undefined, "cli-login")
+  } finally {
+    signal.removeEventListener("abort", kill)
+    clearTimeout(deadline)
+  }
+}
+
 export interface CodexTiming {
   readonly spawnToFirstEventMs: number
   readonly firstEventToDecisionMs: number

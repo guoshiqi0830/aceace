@@ -1,10 +1,9 @@
 import { localProfile, type GameConfig, type ModelConnection, type PlayerProfile } from "../config"
 import { DEFAULT_TIMEOUT_MS } from "./agent"
 import { LocalBot } from "./bot"
-import { CodexAgent } from "./codex-agent"
+import { CredentialStore } from "./credentials"
 import type { SeatController } from "./controller"
-import { resolveModelKey } from "./model-config"
-import { OpenAICompatibleAgent } from "./openai-agent"
+import { createModelAgent } from "./model-agent"
 
 export interface MatchSelection {
   readonly mode: "human" | "spectator"
@@ -31,7 +30,7 @@ export function captureMatchSetup(config: GameConfig, selection: MatchSelection)
   return structuredClone({ seats, effects: config.game.effects, maxHands: selection.maxHands })
 }
 
-export function createMatchSeats(setup: ReturnType<typeof captureMatchSetup>): [SeatController, SeatController] {
+export function createMatchSeats(setup: ReturnType<typeof captureMatchSetup>, credentials = new CredentialStore()): [SeatController, SeatController] {
   function seat(entry: SeatSetup, seatId: string): SeatController {
     if (entry.type === "human") return { ...entry, seatId }
     const { profile, model } = entry
@@ -39,7 +38,7 @@ export function createMatchSeats(setup: ReturnType<typeof captureMatchSetup>): [
     const config = { ...model, strategyPrompt: profile.strategyPrompt }
     return {
       type: "agent", seatId, name: profile.name, modelId: model.id, timeoutMs: model.timeoutMs,
-      agent: config.provider === "codex" ? new CodexAgent(config) : new OpenAICompatibleAgent(config, resolveModelKey(config)),
+      agent: createModelAgent(config, credentials),
     }
   }
   const first = seat(setup.seats[0], "one")

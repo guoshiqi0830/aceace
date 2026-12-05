@@ -18,6 +18,7 @@ export interface HttpModelConfig extends ModelEntry {
   readonly provider: "openai-compatible"
   readonly baseUrl: string
   readonly apiKeyEnv?: string
+  readonly credentialSource?: "session"
   readonly allowInsecureHttp?: boolean
   readonly thinking?: "enabled" | "disabled"
   readonly requestOptions?: RequestOptions
@@ -59,6 +60,7 @@ const candidateFields = new Set(["numreturnsequences", "candidatecount", "bestof
 const credentialFields = new Set([
   "authorization", "proxyauthorization", "headers", "header", "extraheaders", "requestheaders", "httpheaders",
   "apikey", "xapikey", "apikeyenv", "accesstoken", "bearertoken", "authtoken", "credentials", "auth",
+  "credential", "credentialsource", "sessionkey", "sessiontoken",
   "cookie", "setcookie", "proto", "prototype", "constructor",
 ])
 
@@ -106,7 +108,7 @@ export function normalizeModelBaseUrl(value: unknown, allowInsecureHttp?: boolea
 export function parseModel(value: unknown): ModelConfig | string {
   if (!object(value) || !validId(value.id)) return "invalid ID"
   if (!safeText(value.name) || !safeText(value.model)) return "invalid name or model"
-  if (Object.keys(value).some(key => key !== "apiKeyEnv" && credentialFields.has(optionKey(key)))) return "use a credential reference"
+  if (Object.keys(value).some(key => key !== "apiKeyEnv" && key !== "credentialSource" && credentialFields.has(optionKey(key)))) return "use a credential reference"
   const timeoutMs = value.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : value.timeoutMs
   if (!isTimeoutMs(timeoutMs)) return "invalid timeoutMs"
   if (value.strategyPrompt !== undefined && typeof value.strategyPrompt !== "string") return "invalid strategyPrompt"
@@ -119,7 +121,7 @@ export function parseModel(value: unknown): ModelConfig | string {
   }
   const { thinking } = value
   if (value.provider === "codex") {
-    if (value.baseUrl !== undefined || value.apiKeyEnv !== undefined || value.allowInsecureHttp !== undefined || thinking !== undefined) {
+    if (value.baseUrl !== undefined || value.apiKeyEnv !== undefined || value.credentialSource !== undefined || value.allowInsecureHttp !== undefined || thinking !== undefined) {
       return "Codex uses the local CLI configuration"
     }
     const effort = requestOptions?.reasoning_effort
@@ -134,6 +136,10 @@ export function parseModel(value: unknown): ModelConfig | string {
   if (apiKeyEnv !== undefined && (typeof apiKeyEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(apiKeyEnv))) {
     return "invalid apiKeyEnv"
   }
+  const { credentialSource } = value
+  if (credentialSource !== undefined && (credentialSource !== "session" || apiKeyEnv !== undefined)) {
+    return "choose either a session key or an environment variable"
+  }
   const { allowInsecureHttp } = value
   if (allowInsecureHttp !== undefined && typeof allowInsecureHttp !== "boolean") return "invalid allowInsecureHttp"
   if (thinking !== undefined && thinking !== "enabled" && thinking !== "disabled") return "invalid thinking"
@@ -143,7 +149,7 @@ export function parseModel(value: unknown): ModelConfig | string {
   } catch (error) {
     return error instanceof Error ? error.message : "invalid baseUrl"
   }
-  return { ...entry, provider: "openai-compatible", baseUrl, apiKeyEnv, allowInsecureHttp, thinking, requestOptions }
+  return { ...entry, provider: "openai-compatible", baseUrl, apiKeyEnv, credentialSource, allowInsecureHttp, thinking, requestOptions }
 }
 
 export function parseModelCatalog(content: string): ModelCatalog {
@@ -183,6 +189,7 @@ export async function loadModelCatalog(path = process.env.ACEACE_MODELS_FILE || 
 }
 
 export function resolveModelKey(model: HttpModelConfig, readEnv = (name: string) => process.env[name]): string | undefined {
+  if (model.credentialSource === "session") throw new Error("Enter the session key in Settings")
   if (model.apiKeyEnv === undefined) return undefined
   const key = readEnv(model.apiKeyEnv)?.trim()
   if (!key || !/^[!-~]+$/.test(key)) throw new Error(`Set ${model.apiKeyEnv}`)

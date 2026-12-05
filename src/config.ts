@@ -41,12 +41,13 @@ interface FileRevision {
 export interface LoadedConfig {
   readonly path: string
   readonly source: "config" | "legacy" | "defaults"
+  readonly status: "ready" | "missing" | "migrated" | "invalid" | "damaged" | "incompatible" | "unreadable"
   readonly data: GameConfig
   readonly issues: readonly string[]
   readonly revisions: readonly FileRevision[]
 }
 
-type FileRead = FileRevision & { content?: string }
+type FileRead = FileRevision & { bytes?: Buffer }
 
 function errorCode(error: unknown): unknown {
   return object(error) ? error.code : undefined
@@ -55,7 +56,7 @@ function errorCode(error: unknown): unknown {
 async function readConfigFile(path: string): Promise<FileRead> {
   try {
     const bytes = await readFile(path)
-    return { path, content: bytes.toString("utf8"), revision: createHash("sha256").update(bytes).digest("hex") }
+    return { path, bytes, revision: createHash("sha256").update(bytes).digest("hex") }
   } catch (error) {
     return { path, revision: errorCode(error) === "ENOENT" ? null : undefined }
   }
@@ -134,25 +135,33 @@ export function validateConfig(value: unknown): { data: GameConfig; issues: stri
   return { data: { version: 1, game: { effects }, models, players, human: { name } }, issues }
 }
 
+function readUnified(file: FileRead): Pick<LoadedConfig, "status" | "data" | "issues"> {
+  if (!file.bytes) return { status: "unreadable", data: defaultConfig, issues: ["Could not read configuration file"] }
+  let value: unknown
+  try { value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(file.bytes)) }
+  catch { return { status: "damaged", data: defaultConfig, issues: ["Configuration file contains invalid JSON"] } }
+  if (!object(value) || value.version !== 1) {
+    return { status: "incompatible", data: defaultConfig, issues: ["Unsupported configuration version. Original file is protected."] }
+  }
+  const validated = validateConfig(value)
+  return { ...validated, status: validated.issues.length ? "invalid" : "ready" }
+}
+
 export async function loadConfig(paths = defaultConfigPaths()): Promise<LoadedConfig> {
   const file = await readConfigFile(paths.config)
   const base = { path: paths.config, revisions: [revisionOf(file)] }
   if (file.revision !== null) {
-    if (file.content === undefined) return { ...base, source: "config", data: defaultConfig, issues: ["Could not read configuration file"] }
-    let value: unknown
-    try { value = JSON.parse(file.content) }
-    catch { return { ...base, source: "config", data: defaultConfig, issues: ["Configuration file contains invalid JSON"] } }
-    return { ...base, source: "config", ...validateConfig(value) }
+    return { ...base, source: "config", ...readUnified(file) }
   }
 
   const [modelsFile, effectsFile] = await Promise.all([readConfigFile(paths.models), readConfigFile(paths.effects)])
-  const catalog = modelsFile.content === undefined ? { models: [], issues: [] } : parseModelCatalog(modelsFile.content)
+  const catalog = modelsFile.bytes ? parseModelCatalog(modelsFile.bytes.toString("utf8")) : { models: [], issues: [] }
   const issues = [...catalog.issues]
   if (modelsFile.revision === undefined) issues.push("Could not read legacy model file")
   let effects = defaultEffects
   if (effectsFile.revision === undefined) issues.push("Could not read legacy effects file")
-  if (effectsFile.content !== undefined) {
-    try { effects = parseEffectsConfig(effectsFile.content) }
+  if (effectsFile.bytes) {
+    try { effects = parseEffectsConfig(effectsFile.bytes.toString("utf8")) }
     catch { issues.push("Invalid legacy effects settings") }
   }
   const reserved = new Set(catalog.models.map(model => model.id))
@@ -161,8 +170,11 @@ export async function loadConfig(paths = defaultConfigPaths()): Promise<LoadedCo
     const profileId = id === localProfile.id ? nextConfigId(id, reserved) : id
     return { id: profileId, name, modelId: id, strategyPrompt }
   })
+  const missing = modelsFile.revision === null && effectsFile.revision === null
+  const unreadable = modelsFile.revision === undefined || effectsFile.revision === undefined
   return {
-    ...base, source: modelsFile.revision === null && effectsFile.revision === null ? "defaults" : "legacy",
+    ...base, source: missing ? "defaults" : "legacy",
+    status: unreadable ? "unreadable" : issues.length ? "invalid" : missing ? "missing" : "migrated",
     data: { ...defaultConfig, game: { effects }, models: catalog.models.map(connection), players }, issues,
     revisions: [revisionOf(file), revisionOf(modelsFile), revisionOf(effectsFile)],
   }
@@ -170,25 +182,58 @@ export async function loadConfig(paths = defaultConfigPaths()): Promise<LoadedCo
 
 const saving = new Set<string>()
 
-export async function saveConfig(loaded: LoadedConfig, draft: GameConfig): Promise<LoadedConfig> {
+export type SaveIntent = "confirm-invalid" | "rebuild-damaged"
+
+function requireSaveIntent(status: LoadedConfig["status"], intent?: SaveIntent) {
+  if (status === "incompatible") throw new Error("Unsupported configuration version. Original file is protected.")
+  if (status === "unreadable") throw new Error("Could not read configuration. Save is blocked.")
+  if (status === "invalid" && intent !== "confirm-invalid") throw new Error("Confirm saving with invalid entries omitted.")
+  if (status === "damaged" && intent !== "rebuild-damaged") throw new Error("Confirm backup and rebuild of damaged configuration.")
+}
+
+async function writePrivateFile(path: string, content: string | Buffer) {
+  const output = await open(path, "wx", 0o600)
+  try {
+    try {
+      await output.writeFile(content)
+      await output.sync()
+    } finally { await output.close() }
+  } catch (error) {
+    await unlink(path).catch(() => {})
+    throw error
+  }
+}
+
+export async function saveConfig(loaded: LoadedConfig, draft: GameConfig, intent?: SaveIntent): Promise<LoadedConfig> {
+  requireSaveIntent(loaded.status, intent)
   const { data, issues } = validateConfig(draft)
   if (issues.length) throw new Error(issues[0])
   const { path } = loaded
+  if (loaded.revisions[0]?.path !== path) throw new Error("Could not save configuration. Reload the original file.")
   if (saving.has(path)) throw new Error("Configuration is already being saved")
   saving.add(path)
   const temp = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`)
+  let staged = false
   try {
     const json = JSON.stringify(data, null, 2) + "\n"
-    const output = await open(temp, "wx", 0o600)
-    try {
-      await output.writeFile(json)
-      await output.sync()
-    } finally { await output.close() }
+    await writePrivateFile(temp, json)
+    staged = true
 
-    for (const expected of loaded.revisions) {
+    // Read the destination last, just before the atomic write.
+    for (const expected of [...loaded.revisions].reverse()) {
       const current = await readConfigFile(expected.path)
       if (current.revision === undefined || current.revision !== expected.revision) {
         throw new Error("Configuration changed or could not be read. Reload before saving.")
+      }
+      if (expected.path === path && current.bytes) {
+        const { status } = readUnified(current)
+        requireSaveIntent(status, intent)
+        if (status === "damaged") {
+          await writePrivateFile(`${path}.damaged-${randomUUID()}.bak`, current.bytes)
+          if ((await readConfigFile(path)).revision !== current.revision) {
+            throw new Error("Configuration changed during backup. Reload before saving.")
+          }
+        }
       }
     }
     if (loaded.revisions[0].revision === null) {
@@ -197,7 +242,7 @@ export async function saveConfig(loaded: LoadedConfig, draft: GameConfig): Promi
     } else {
       await rename(temp, path)
     }
-    return { path, data, source: "config", issues: [], revisions: [
+    return { path, data, source: "config", status: "ready", issues: [], revisions: [
       { path, revision: createHash("sha256").update(json).digest("hex") },
     ] }
   } catch (error) {
@@ -205,7 +250,7 @@ export async function saveConfig(loaded: LoadedConfig, draft: GameConfig): Promi
     if (errorCode(error)) throw new Error("Could not save configuration. Check the directory and permissions.")
     throw error
   } finally {
-    await unlink(temp).catch(() => {})
+    if (staged) await unlink(temp).catch(() => {})
     saving.delete(path)
   }
 }

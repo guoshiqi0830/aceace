@@ -1,9 +1,10 @@
 import { TextAttributes, type TextareaRenderable } from "@opentui/core"
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import { For, Show, createSignal } from "solid-js"
-import { deleteModel, localProfile, saveConfig, validateConfig, type LoadedConfig, type ModelConnection } from "./config"
-import { resolveModelKey } from "./game/model-config"
+import { deleteModel, localProfile, saveConfig, validateConfig, type LoadedConfig, type ModelConnection, type SaveIntent } from "./config"
+import { sessionBinding, type CredentialStore } from "./game/credentials"
 import { applyForm, formFields, modelForm, playerForm, type FormField, type SettingsForm } from "./settings-forms"
+import { SettingsModel } from "./settings-model"
 import { animationLabel, nextAnimationSpeed } from "./table-animation"
 import { colors } from "./table-theme"
 
@@ -21,6 +22,7 @@ type Confirmation = { question: string; detail?: string; apply: () => void; appl
 
 export function Settings(props: {
   saved: LoadedConfig
+  credentials: CredentialStore
   onUpdate: (config: LoadedConfig) => void
   reload: () => Promise<LoadedConfig>
   onBack: () => void
@@ -37,11 +39,15 @@ export function Settings(props: {
   const [busy, setBusy] = createSignal(false)
   const [message, setMessage] = createSignal<{ text: string; error: boolean }>()
   const [issueOffset, setIssueOffset] = createSignal(0)
+  const [modelPanel, setModelPanel] = createSignal<{ entry: ModelConnection; mode: "credential" | "test" }>()
+  const [credentialRevision, refreshCredentials] = createSignal(0)
+  let draftCredentials = props.credentials.fork()
   let textarea: TextareaRenderable | undefined
 
   const dirty = () => !same(draft(), props.saved.data)
   const fits = () => dims().width >= 34 && dims().height >= 12
   const tight = () => dims().width < 52
+  const short = () => dims().height <= 14
   const models = () => draft().models
   const players = () => draft().players
   const model = () => models()[row() - 1]
@@ -55,8 +61,8 @@ export function Settings(props: {
     if (tab() === "Configuration") return Math.min(24, props.saved.issues.length + 17)
     return Math.max(17, Math.min(25, (tab() === "Models" ? models().length : players().length) + 14))
   }
-  const bodyRows = () => Math.max(2, Math.min(dims().height, panelHeight()) - 9)
-  const listRows = () => Math.max(2, Math.min(8, bodyRows() - (tight() ? 3 : 1)))
+  const bodyRows = () => Math.max(2, Math.min(dims().height, panelHeight()) - (dims().height > 17 ? 11 : 9) - (message() ? 1 : 0))
+  const listRows = () => Math.max(1, Math.min(8, bodyRows() - (tight() ? 1 : 0)))
   const say = (text: string, error = false) => setMessage({ text, error })
   const fail = (error: unknown) => say(error instanceof Error ? error.message : "Unable to update settings", true)
   const beginField = (field: FieldEdit) => { setEditText(field.value); setEdit(field); setMessage(undefined) }
@@ -76,6 +82,8 @@ export function Settings(props: {
     if (!entry) return
     try {
       const next = applyForm(draft(), entry)
+      draftCredentials.retainConnections(next.models)
+      refreshCredentials(version => version + 1)
       setDraft(next)
       closeForm()
       const list = entry.kind === "model" ? next.models : next.players
@@ -116,10 +124,11 @@ export function Settings(props: {
     })
   }
 
-  async function persist(close: boolean) {
+  async function persist(close: boolean, intent?: SaveIntent) {
     setBusy(true)
     try {
-      const next = await saveConfig(props.saved, draft())
+      const next = await saveConfig(props.saved, draft(), intent)
+      props.credentials.replaceFrom(draftCredentials, next.data.models)
       props.onUpdate(next)
       setDraft(next.data)
       setIssueOffset(0)
@@ -130,11 +139,19 @@ export function Settings(props: {
   }
 
   function save(close = false) {
-    if (props.saved.issues.length) {
+    if (props.saved.status === "incompatible" || props.saved.status === "unreadable") {
+      say(props.saved.issues[0], true)
+    } else if (props.saved.status === "damaged") {
+      setConfirm({
+        question: "Back up and rebuild configuration?",
+        detail: "The original bytes will be saved to a private .bak file.",
+        applyKey: "s", applyLabel: "Rebuild", apply: () => { void persist(close, "rebuild-damaged") },
+      })
+    } else if (props.saved.status === "invalid") {
       setConfirm({
         question: "Save the valid configuration?",
         detail: "The new file will omit invalid entries shown in Configuration.",
-        applyKey: "s", applyLabel: "Save", apply: () => { void persist(close) },
+        applyKey: "s", applyLabel: "Save", apply: () => { void persist(close, "confirm-invalid") },
       })
     } else void persist(close)
   }
@@ -144,6 +161,8 @@ export function Settings(props: {
     try {
       const next = await props.reload()
       props.onUpdate(next)
+      draftCredentials = props.credentials.fork()
+      refreshCredentials(version => version + 1)
       setDraft(next.data)
       setRow(0)
       setIssueOffset(0)
@@ -159,7 +178,12 @@ export function Settings(props: {
       question: `Delete ${selected.name}?`, applyKey: "d", applyLabel: "Delete",
       apply: () => {
         try {
-          if (tab() === "Models") setDraft(deleteModel(draft(), selected.id))
+          if (tab() === "Models") {
+            const next = deleteModel(draft(), selected.id)
+            draftCredentials.retainConnections(next.models)
+            refreshCredentials(version => version + 1)
+            setDraft(next)
+          }
           else setDraft({ ...draft(), players: players().filter(entry => entry.id !== selected.id) })
           setRow(Math.max(0, row() - 1))
           say("Removed from draft")
@@ -182,7 +206,7 @@ export function Settings(props: {
   }
 
   useKeyboard(key => {
-    if (key.ctrl || key.meta || busy()) return
+    if (modelPanel() || key.ctrl || key.meta || busy()) return
     const ask = confirm()
     if (ask) {
       key.preventDefault()
@@ -217,7 +241,7 @@ export function Settings(props: {
     if (entry) {
       const field = fields()[row()]
       if (key.name === "f2" || (key.name === "return" && !field)) { key.preventDefault(); applyEntry() }
-      else if (key.name === "r" && entry.kind === "player") {
+      else if (key.name === "r" && entry.kind === "player" && entry.values.modelId) {
         key.preventDefault(); setField("strategyPrompt", ""); say("Default strategy selected")
       } else if (field && (key.name === "return" || field.choices && (key.name === "left" || key.name === "right"))) {
         key.preventDefault(); changeField(field, key.name === "left" ? -1 : 1)
@@ -245,6 +269,12 @@ export function Settings(props: {
       }
       return
     }
+    const selectedModel = section === "Models" ? model() : undefined
+    if (selectedModel && (key.name === "t" || key.name === "k" && selectedModel.provider === "openai-compatible")) {
+      key.preventDefault()
+      setModelPanel({ entry: selectedModel, mode: key.name === "t" ? "test" : "credential" })
+      return
+    }
     if (section !== "Models" && section !== "Players" || !["n", "c", "d", "return"].includes(key.name)) return
     key.preventDefault()
     const selected = section === "Models" ? model() : player()
@@ -261,10 +291,22 @@ export function Settings(props: {
     { name: "Human name", value: draft().human.name },
   ]
   const credential = (entry: ModelConnection | undefined) => {
+    credentialRevision()
     if (entry?.provider === "codex") return "CLI sign-in"
-    if (!entry?.apiKeyEnv) return "Not required"
-    try { resolveModelKey(entry); return "Configured" }
-    catch { return "Missing" }
+    return entry ? draftCredentials.status(entry) : "Not required"
+  }
+  function savedBinding(entry: ModelConnection) {
+    const binding = sessionBinding(entry)
+    return binding !== undefined && props.saved.data.models.some(item => sessionBinding(item) === binding)
+  }
+  const statusText = () => ({
+    ready: "Configuration loaded", missing: "No file yet · Using defaults", migrated: "Legacy files loaded · Save to migrate",
+    invalid: "Invalid fields · Confirmation needed", damaged: "Damaged JSON · Backup required",
+    incompatible: "Unsupported version · Save blocked", unreadable: "Unreadable file · Save blocked",
+  })[props.saved.status]
+  const visibleGeneral = () => {
+    const start = Math.max(0, row() - bodyRows() + 1)
+    return globalRows().slice(start, start + bodyRows()).map((entry, index) => ({ ...entry, index: start + index }))
   }
   const visibleItems = () => {
     const entries = tab() === "Models"
@@ -273,7 +315,7 @@ export function Settings(props: {
         return { name: entry.name, suffix: tight() ? provider : `${provider} · ${entry.model} · ${credential(entry)}` }
       })]
       : [localProfile, ...players()].map(entry => ({
-        name: entry.name, suffix: `${models().find(model => model.id === entry.modelId)?.name ?? "Local Bot"}${entry.strategyPrompt ? " · Custom strategy" : ""}`,
+        name: entry.name, suffix: `${models().find(model => model.id === entry.modelId)?.name ?? "Local Bot · Fixed strategy"}${entry.modelId && entry.strategyPrompt ? " · Custom strategy" : ""}`,
       }))
     const start = Math.max(0, row() - listRows() + 1)
     return entries.slice(start, start + listRows()).map((entry, index) => ({ ...entry, index: start + index }))
@@ -294,13 +336,22 @@ export function Settings(props: {
   const footer = () => {
     if (confirm()) return `${confirm()!.applyKey.toUpperCase()} ${confirm()!.applyLabel}${confirm()!.discard ? " · D Discard" : ""} · Esc Continue`
     if (edit()) return edit()!.multiline ? "↵ New line · F2 Apply · Esc Cancel" : "Enter Apply · Esc Cancel"
-    if (form()) return `Enter Edit · F2 Apply · Esc Back${form()!.kind === "player" ? " · R Default strategy" : ""}`
-    if (tab() === "Models" || tab() === "Players") return "↑/↓ Select · Enter Edit · N New · C Copy · D Delete"
+    if (form()) {
+      const entry = form()!
+      if (entry.kind === "player" && !entry.values.modelId) return "Enter Edit · F2 Apply entry\nLocal Bot: fixed strategy"
+      return `Enter Edit · F2 Apply entry · Esc Back${entry.kind === "player" ? " · R Default" : ""}`
+    }
+    if (tab() === "Models") {
+      if (!model()) return "↑/↓ Select · N New"
+      if (tight()) return `N New · T Test${model()?.provider === "openai-compatible" ? " · K Credential" : ""}\nEnter Edit · C Copy · D Delete`
+      return `Enter Edit · N New · C Copy · D Delete${model()?.provider === "openai-compatible" ? " · K Credential" : ""} · T Test`
+    }
+    if (tab() === "Players") return "↑/↓ Select · Enter Edit · N New · C Copy · D Delete"
     if (tab() === "Configuration") return "↑/↓ Select · Enter Confirm · PgUp/PgDn Issues"
-    return "↑/↓ Select · Enter Edit · ←/→ Change"
+    return tight() ? "↑/↓ Select · Enter Edit" : "↑/↓ Select · Enter Edit · ←/→ Change"
   }
 
-  return <box width="100%" height="100%" backgroundColor={colors.background} alignItems="center" justifyContent="center">
+  return <Show when={modelPanel()} keyed fallback={<box width="100%" height="100%" backgroundColor={colors.background} alignItems="center" justifyContent="center">
     <Show when={fits() || confirm() || edit()} fallback={<text fg={colors.gold}>AceAce Settings · Esc Back</text>}>
       <box width="98%" maxWidth={86} height="100%" maxHeight={panelHeight()}
         paddingX={tight() ? 1 : 2} paddingY={dims().height > 17 ? 1 : 0}
@@ -308,17 +359,17 @@ export function Settings(props: {
         <box flexDirection="row" justifyContent="space-between" flexShrink={0} gap={1}>
           <text fg={colors.gold} attributes={TextAttributes.BOLD}>♠ AceAce · Settings</text>
           <text fg={dirty() || form() ? colors.gold : colors.muted} wrapMode="none" truncate>
-            {dirty() || form() ? "Draft" : props.saved.source === "config" ? "Saved" : props.saved.source === "legacy" ? "Legacy" : "Defaults"}
+            {form() ? "Entry draft" : dirty() ? "Draft" : props.saved.status === "ready" ? "Saved" : props.saved.source === "legacy" ? "Legacy" : "Defaults"}
           </text>
         </box>
-        <box flexDirection="row" gap={tight() ? 0 : 1} marginTop={1} flexShrink={0}>
+        <box flexDirection="row" gap={tight() ? 0 : 1} marginTop={short() ? 0 : 1} flexShrink={0}>
           <For each={tabs}>{section =>
             <text fg={tab() === section ? colors.blackSuit : colors.muted} bg={tab() === section ? colors.gold : colors.panel}>
               {` ${tight() && section === "Configuration" ? "Config" : section} `}
             </text>
           }</For>
         </box>
-        <box flexGrow={1} minHeight={0} marginTop={1} overflow="hidden">
+        <box flexGrow={1} minHeight={0} marginTop={short() ? 0 : 1} overflow="hidden">
           <Show when={confirm()} fallback={
             <Show when={edit()} keyed fallback={
               <Show when={form()} fallback={
@@ -329,31 +380,30 @@ export function Settings(props: {
                         <SettingsRow active={row() === item.index} label={item.name} value={item.suffix} wide={!tight()} />
                       }</For>
                       <Show when={tab() === "Models"} fallback={
-                        <Show when={player()?.strategyPrompt} keyed>
+                        <Show when={player()?.modelId && player()?.strategyPrompt} keyed>
                           {strategy => <text marginTop={1} fg={colors.muted} wrapMode="none" truncate>{preview(strategy)}</text>}
                         </Show>
                       }>
                         <Show when={model() && tight()}>
-                          <text marginTop={1} fg={colors.ink} wrapMode="none" truncate>{`Model ID · ${model()?.model}`}</text>
                           <text fg={colors.muted} wrapMode="none" truncate>{`Credential · ${credential(model())}`}</text>
                         </Show>
                       </Show>
                     </>
                   }>
-                    <text fg={colors.ink} wrapMode="none" truncate>{props.saved.path}</text>
+                    <SettingsRow active={row() === 0} label={props.saved.status === "damaged" ? "Back up and rebuild"
+                      : props.saved.status === "incompatible" || props.saved.status === "unreadable" ? "Save blocked" : "Save configuration"} />
+                    <SettingsRow active={row() === 1} label="Reload from disk" />
                     <text fg={props.saved.issues.length ? colors.error : colors.muted} wrapMode="none" truncate>
-                      {props.saved.issues.length ? `${props.saved.issues.length} issue(s)`
-                        : props.saved.source === "legacy" ? "Legacy files loaded · Save to migrate" : props.saved.source === "defaults" ? "No file yet · Using defaults" : "Configuration loaded"}
+                      {statusText()}
                     </text>
-                    <For each={props.saved.issues.slice(issueOffset(), issueOffset() + Math.max(1, bodyRows() - 4))}>
+                    <text fg={colors.ink} wrapMode="none" truncate>{props.saved.path}</text>
+                    <For each={props.saved.issues.slice(issueOffset(), issueOffset() + Math.max(0, bodyRows() - 4))}>
                       {issue => <text fg={colors.error} wrapMode="none" truncate>{issue}</text>}
                     </For>
-                    <SettingsRow active={row() === 0} label="Save configuration" />
-                    <SettingsRow active={row() === 1} label="Reload from disk" />
                   </Show>
                 }>
-                  <For each={globalRows()}>{(item, index) =>
-                    <SettingsRow active={row() === index()} label={item.name} value={item.value} wide={!tight()} />
+                  <For each={visibleGeneral()}>{item =>
+                    <SettingsRow active={row() === item.index} label={item.name} value={item.value} wide={!tight()} />
                   }</For>
                 </Show>
               }>
@@ -383,11 +433,27 @@ export function Settings(props: {
         <Show when={message()}><text height={1} flexShrink={0} fg={message()?.error ? colors.error : colors.ink} wrapMode="none" truncate>{message()?.text}</text></Show>
         <text fg={colors.gold} flexShrink={0} wrapMode="word" maxHeight={2}>{footer()}</text>
         <Show when={!edit() && !form() && !confirm()}>
-          <text fg={colors.muted} flexShrink={0} wrapMode="none" truncate>Tab Sections · F2 Save · Esc Back</text>
+          <text fg={colors.muted} flexShrink={0} wrapMode="none" truncate>
+            {tight() ? "Tab Tabs · F2 Save · Esc Back" : "Tab Sections · F2 Save · Esc Back"}
+          </text>
         </Show>
       </box>
     </Show>
-  </box>
+  </box>}>
+    {panel => <SettingsModel model={panel.entry} mode={panel.mode}
+      draft={!same(panel.entry, props.saved.data.models.find(model => model.id === panel.entry.id))}
+      credentials={draftCredentials} status={() => credential(panel.entry)} onBack={() => setModelPanel(undefined)}
+      setKey={key => {
+        draftCredentials.set(panel.entry, key)
+        if (props.saved.data.models.some(model => same(model, panel.entry))) props.credentials.set(panel.entry, key)
+        refreshCredentials(version => version + 1)
+      }}
+      clearKey={() => {
+        draftCredentials.clear(panel.entry)
+        if (savedBinding(panel.entry)) props.credentials.clear(panel.entry)
+        refreshCredentials(version => version + 1)
+      }} />}
+  </Show>
 }
 
 function SettingsRow(props: { active: boolean; label: string; value?: string; wide?: boolean }) {

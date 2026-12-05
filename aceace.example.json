@@ -31,6 +31,19 @@
       "requestOptions": {
         "reasoning_effort": "low"
       }
+    },
+    {
+      "id": "deepseek-session",
+      "name": "DeepSeek Flash (Session)",
+      "provider": "openai-compatible",
+      "baseUrl": "https://api.deepseek.com",
+      "model": "deepseek-flash",
+      "timeoutMs": 30000,
+      "credentialSource": "session",
+      "requestOptions": {
+        "thinking": { "type": "disabled" },
+        "max_tokens": 512
+      }
     }
   ],
   "players": [

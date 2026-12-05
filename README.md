@@ -19,7 +19,9 @@ bun run start
 
 统一配置默认是仓库根目录的 `aceace.json`，可通过 `ACEACE_CONFIG_FILE` 指定路径。文件存在时优先使用。文件缺失时，从 `ACEACE_MODELS_FILE` 或 `models.json` 读取模型，并从 `ACEACE_EFFECTS_FILE` 或 `effects.json` 读取特效。每个旧模型会生成一个同名玩家档案，原策略移入档案。首次保存会写入统一配置，旧文件仍可单独编辑和使用。配置发生外部改动时，在 Configuration 中重载后再保存。 [统一配置示例](aceace.example.json) · [旧模型格式](models.example.json) · [旧特效格式](effects.example.json)
 
-`models` 保存连接和推理参数，`players` 保存显示名称、`modelId` 和可选的多行 `strategyPrompt`。多个档案可引用同一个模型。内置 Local Bot 随时可选，手工定义的离线档案使用 `"modelId": null`。General 可调整 `game.effects` 和 `human.name`。开赛会为每个座位复制所选档案和连接设置。
+字段无效时，保存前会要求确认。JSON 损坏时，可显式重建，原始字节会备份到同目录的 `aceace.json.damaged-*.bak`。备份可能包含旧文件中的任何内容，请按原文件的敏感程度保管。版本不兼容或文件无法读取时，仍可离线开赛，原文件禁止覆盖。保存使用同目录临时文件、文件同步和原子提交，并在提交前以 SHA-256 核对磁盘版本。其他进程若正好在最后一次核对后写入，仍有可能发生竞争。
+
+`models` 保存连接和推理参数，`players` 保存显示名称、`modelId` 和可选的多行 `strategyPrompt`。多个档案可引用同一个模型。内置 Local Bot 随时可选，手工定义的离线档案使用 `"modelId": null`，采用固定策略。General 可调整 `game.effects` 和 `human.name`。开赛会为每个座位复制所选档案和连接设置。
 
 ### Codex CLI（实验性）
 
@@ -29,7 +31,13 @@ Codex 的 `requestOptions` 支持 `reasoning_effort`，默认 `"low"`。可以�
 
 ### OpenAI 兼容的 HTTP 服务
 
-在 Models 中配置服务，将凭据设为环境变量名。为了对战时获取该变量，在启动 AceAce 的 shell 中设置对应环境变量。无认证本地服务可以省略凭据变量。
+在 Models 中配置服务，并选择 Credential source。
+
+- **Environment** 使用 `apiKeyEnv`，在启动 AceAce 的 shell 中设置该名称对应的环境变量。
+- **Session** 使用 `"credentialSource": "session"`。应用模型条目后，在 Models 选中它，按 `K` 打开 Credential，再按 `K` 输入或粘贴。屏幕始终显示固定掩码，`Enter` 确认，`Esc` 取消。已有密钥可用 `K` 替换，用 `D` 确认清除。
+- **None** 用于无认证服务。配置省略两个凭据字段。
+
+会话密钥仅存在于进程内。已保存连接上的密钥可以直接更新。为配置草稿输入的密钥随配置保存后才用于新比赛。密钥绑定模型条目 ID、Provider、凭据来源和规范化后的连接地址。修改连接地址、复制模型或重新启动后，需要重新输入。文件和开赛快照只保存凭据来源或引用。清除会移除应用持有的引用，JavaScript 字符串无法保证立即安全擦除。
 
 | 字段 | 用途 |
 | --- | --- |
@@ -39,17 +47,24 @@ Codex 的 `requestOptions` 支持 `reasoning_effort`，默认 `"low"`。可以�
 | `allowInsecureHttp` | 可选。设为 `true` 才允许该模型使用非回环 HTTP 地址 |
 | `model` | 请求中发送的实际模型 ID |
 | `apiKeyEnv` | 保存 API Key 的环境变量名。无认证服务可省略。程序在选中该模型开赛时读取对应环境变量 |
+| `credentialSource` | 设为 `"session"` 使用进程内密钥，并省略 `apiKeyEnv` |
 | `requestOptions` | 可选。提供模型支持的 `reasoning_effort`、`temperature`、`max_tokens`、`max_completion_tokens` 或供应商扩展字段 |
 | `thinking` | 兼容旧配置中的 `"disabled"` 和 `"enabled"`，同一条目的 `requestOptions.thinking` 优先 |
 | `timeoutMs` | 单次决策的超时毫秒数，省略时为 15,000 |
 
-Models 只显示凭据状态。当前原型使用已有环境变量或 Codex CLI 登录。配置文件缺失、条目无效或缺少密钥时，仍可改选 Local Bot。
+配置文件缺失、条目无效或缺少密钥时，仍可改选 Local Bot。
 
 HTTP 明文传输 API Key 和牌局数据，网络上的其他方可能读取或篡改这些内容。非回环服务请优先使用 HTTPS，只在可信环境内为确有需要的服务显式启用 `allowInsecureHttp`。AceAce 拒绝重定向。
 
 HTTP 适配器只发送已配置的额外参数。`model`、`messages`、`stream` 由 AceAce 设置，认证使用 `apiKeyEnv`。参数受到服务拒绝时走正常失败流程，单次决策只发一次请求。给同一个模型建立不同的玩家档案和 `strategyPrompt`，即可选择不同的策略。每次请求带上当前座位可见的整手行动历史。
 
 模型服务需要支持非流式 Chat Completions 和单个 JSON 动作。遇到超时、HTTP 错误、解析错误或非法动作时，系统能过牌就过牌，否则弃牌。历史中用 `!` 标记兜底动作。牌桌显示最近决策的耗时及供应商返回的用量。`in`、`out`、`think`、`total` 分别表示输入、输出、推理和总 Token，缺失的指标会省略。
+
+### 测试模型连接
+
+在 Models 选择模型后按 `T`，再按 `Enter` 确认测试已保存连接或当前配置草稿。一次测试发送一手虚构牌局的单次决策请求，可能产生 API 消耗。测试复用开赛使用的 Agent，动作须通过引擎校验，页面显示脱敏结果和供应商返回的用量。测试中按 `Esc` 取消。Codex 会先检查 CLI 登录，`First event to decision` 包含 CLI 和服务端等待。
+
+Settings 最低支持 34×12，可通过方向键查看当前页中的条目。牌桌的最小尺寸见下文。
 
 ## 牌桌特效
 
