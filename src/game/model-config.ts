@@ -29,6 +29,10 @@ export interface CodexModelConfig extends ModelEntry {
   readonly requestOptions?: { readonly reasoning_effort?: CodexEffort }
 }
 
+export function httpRequestParameters(config: Pick<HttpModelConfig, "thinking" | "requestOptions">): RequestOptions {
+  return { ...(config.thinking ? { thinking: { type: config.thinking } } : {}), ...structuredClone(validateRequestOptions(config.requestOptions)) }
+}
+
 export type ModelConfig = HttpModelConfig | CodexModelConfig
 
 export interface ModelCatalog {

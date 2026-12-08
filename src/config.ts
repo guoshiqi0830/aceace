@@ -3,6 +3,7 @@ import { link, open, readFile, rename, unlink } from "node:fs/promises"
 import { basename, dirname, join, resolve } from "node:path"
 import { defaultEffects, parseEffectsConfig, validateEffects, type EffectsConfig } from "./effects-config"
 import { parseMemorySettings, type MemorySettings } from "./game/memory-settings"
+import { recordingMode, type RecordingMode } from "./game/recording-types"
 import { object, parseModel, parseModelCatalog, parseModels, safeText, validId, type ModelConfig } from "./game/model-config"
 
 export type ModelConnection = Omit<Extract<ModelConfig, { provider: "codex" }>, "strategyPrompt">
@@ -14,11 +15,12 @@ export interface PlayerProfile {
   readonly modelId: string | null
   readonly strategyPrompt?: string
   readonly memory?: MemorySettings
+  readonly decisionRationale?: boolean
 }
 
 export interface GameConfig {
   readonly version: 1
-  readonly game: { readonly effects: EffectsConfig }
+  readonly game: { readonly effects: EffectsConfig; readonly recording?: RecordingMode }
   readonly models: readonly ModelConnection[]
   readonly players: readonly PlayerProfile[]
   readonly human: { readonly name: string }
@@ -99,7 +101,8 @@ function parsePlayers(entries: unknown, models: readonly ModelConnection[], issu
   for (const [index, entry] of entries.entries()) {
     const label = `Player entry ${index + 1}`
     if (!object(entry) || !validId(entry.id) || !safeText(entry.name)
-      || entry.strategyPrompt !== undefined && typeof entry.strategyPrompt !== "string") {
+      || entry.strategyPrompt !== undefined && typeof entry.strategyPrompt !== "string"
+      || entry.decisionRationale !== undefined && typeof entry.decisionRationale !== "boolean") {
       issues.push(`${label}: invalid ID, name or strategy`)
     } else if (ids.has(entry.id)) {
       issues.push(`${label}: duplicate or reserved ID`)
@@ -110,7 +113,7 @@ function parsePlayers(entries: unknown, models: readonly ModelConnection[], issu
         const memory = parseMemorySettings(entry.memory)
         ids.add(entry.id)
         players.push({ id: entry.id, name: entry.name.trim(), modelId: entry.modelId, strategyPrompt: entry.strategyPrompt?.trim() || undefined,
-          ...(memory ? { memory } : {}),
+          ...(memory ? { memory } : {}), ...(entry.decisionRationale ? { decisionRationale: true } : {}),
         })
       } catch (error) {
         issues.push(`${label}: ${error instanceof Error ? error.message : "invalid memory settings"}`)
@@ -131,17 +134,21 @@ export function validateConfig(value: unknown): { data: GameConfig; issues: stri
   const models = catalog.models.map(connection)
   const players = parsePlayers(value.players, models, issues)
   let effects = defaultEffects
+  let recording: RecordingMode | undefined
   if (value.game !== undefined && !object(value.game)) issues.push("Invalid game settings")
   else {
     try { effects = validateEffects(value.game?.effects) }
     catch { issues.push("Invalid effects settings") }
+    const mode = value.game?.recording
+    if (recordingMode(mode)) recording = mode
+    else if (mode !== undefined) issues.push("Invalid recording mode")
   }
   let name = defaultConfig.human.name
   if (value.human !== undefined) {
     if (object(value.human) && safeText(value.human.name)) name = value.human.name.trim()
     else issues.push("Invalid human player name")
   }
-  return { data: { version: 1, game: { effects }, models, players, human: { name } }, issues }
+  return { data: { version: 1, game: { effects, ...(recording ? { recording } : {}) }, models, players, human: { name } }, issues }
 }
 
 function readUnified(file: FileRead): Pick<LoadedConfig, "status" | "data" | "issues"> {

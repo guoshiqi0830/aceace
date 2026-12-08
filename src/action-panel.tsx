@@ -28,6 +28,17 @@ export function ActionPanel(props: {
   animationLabel: string
 }) {
   const wager = () => props.actions.find(option => "minTo" in option)
+  const recording = () => {
+    const info = props.state.recording
+    if (info?.status === "error") return "REC Error"
+    return info?.mode === "full" ? "REC Full" : info?.mode === "public" ? "REC Public" : "REC Off"
+  }
+  const recordLocation = () => {
+    const info = props.state.recording
+    if (info?.status === "saved") return `Saved · ${info.path}`
+    if (info?.status === "error") return info.path ? `Incomplete · ${info.path}` : "Recording unavailable"
+    return info?.mode && info.mode !== "off" ? "Saving record…" : ""
+  }
   const help = () => {
     if (props.state.phase === "match-ended") return "Enter Lobby"
     if (props.state.batch) return "Enter / Space Skip"
@@ -72,7 +83,7 @@ export function ActionPanel(props: {
               <For each={result().players}>
                 {(player) => <text height={1} fg={colors.ink} wrapMode="none" truncate>{`${player.name} · ${chips(player.stack)} (${signedChips(player.net)})`}</text>}
               </For>
-              <text height={1} fg={colors.gold}>Enter Lobby</text>
+              <text height={1} fg={props.state.recording?.status === "error" ? colors.error : colors.muted} wrapMode="none" truncate>{recordLocation()}</text>
             </>
           )}
         </Match>
@@ -149,7 +160,8 @@ export function ActionPanel(props: {
       </Switch>
       <Show when={!props.state.confirmLobby && props.menu !== "custom" && props.menu !== "all-in"}>
         <text height={1} fg={colors.muted} wrapMode="none" truncate>
-          {`${props.viewingHistory ? "" : "H Log · "}M ${props.animationLabel} · B Lobby${props.menu === "actions" && !props.viewingHistory ? " · Esc Exit" : ""}`}
+          {props.result ? `Enter Lobby · ${recording()}`
+            : `${recording()} · ${props.viewingHistory ? "" : "H Log · "}M ${props.animationLabel} · B Lobby${props.menu === "actions" && !props.viewingHistory ? " · Esc Exit" : ""}`}
         </text>
       </Show>
     </box>

@@ -3,3 +3,5 @@ node_modules/
 /effects.json
 /aceace.json
 /aceace.json.damaged-*.bak
+/.aceace/
+/matches/

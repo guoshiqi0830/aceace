@@ -10,6 +10,7 @@ import { observePlayer } from "./views"
 const failureLabels: Record<ProviderIssue, string> = {
   authentication: "Authentication failed", "request-rejected": "Request rejected", "rate-limit": "Rate limited",
   network: "Network error", "cli-missing": "CLI not installed", "cli-login": "CLI login unavailable · Run codex login status",
+  "cli-disabled": "Codex is disabled for this process",
 }
 
 export interface ConnectionResult {

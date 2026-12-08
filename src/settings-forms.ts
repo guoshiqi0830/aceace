@@ -64,6 +64,7 @@ export function playerForm(config: GameConfig, player?: PlayerProfile, copy = fa
       recentHands: String(memory.recentHands),
       historyBudget: String(memory.maxHistoryChars),
       opponentStats: memory.opponentStats ? "on" : "off",
+      decisionRationale: player?.decisionRationale ? "on" : "off",
     },
   }
 }
@@ -83,6 +84,7 @@ export function formFields(form: SettingsForm, config: GameConfig): readonly For
       { key: "memoryEnabled", label: "Memory", choices: onOff },
       { key: "recentHands", label: "Recent hands" },
       { key: "opponentStats", label: "Opponent stats", choices: onOff },
+      { key: "decisionRationale", label: "Decision rationale", choices: onOff },
     ] : []),
   ]
   const common = [
@@ -128,6 +130,7 @@ export function applyForm(config: GameConfig, form: SettingsForm): GameConfig {
       id: values.id.trim(), name: values.name, modelId: values.modelId || null,
       strategyPrompt: values.modelId ? values.strategyPrompt : undefined,
       ...(memory && JSON.stringify(memory) !== JSON.stringify(defaultMemory) ? { memory } : {}),
+      ...(values.modelId && values.decisionRationale === "on" ? { decisionRationale: true } : {}),
     })
   }
 

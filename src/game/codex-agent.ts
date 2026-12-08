@@ -2,9 +2,10 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { AgentError, readTokenUsage, type PlayerAgent } from "./agent"
-import { buildPokerPrompt, parseAction } from "./model-action"
+import { buildPokerPrompt, parseDecisionOutput } from "./model-action"
 import type { CodexModelConfig } from "./model-config"
 import type { PlayerObservation } from "./views"
+import type { DecisionTraceSink } from "./trace"
 
 const actionSchema = {
   type: "object",
@@ -33,16 +34,17 @@ function codexEnvironment(): Record<string, string> {
 
 export async function checkCodexLogin(signal: AbortSignal, binary = Bun.which("codex")) {
   signal.throwIfAborted()
+  if (process.env.ACEACE_DISABLE_CODEX === "1") throw new AgentError("provider-error", undefined, "cli-disabled")
   if (!binary) throw new AgentError("provider-error", undefined, "cli-missing")
-  const process = Bun.spawn([binary, "login", "status"], {
+  const child = Bun.spawn([binary, "login", "status"], {
     env: codexEnvironment(), signal, killSignal: "SIGTERM",
     stdin: "ignore", stdout: "ignore", stderr: "ignore",
   })
   let deadline: ReturnType<typeof setTimeout> | undefined
-  const kill = () => { deadline = setTimeout(() => { if (process.exitCode === null) process.kill("SIGKILL") }, 500) }
+  const kill = () => { deadline = setTimeout(() => { if (child.exitCode === null) child.kill("SIGKILL") }, 500) }
   signal.addEventListener("abort", kill, { once: true })
   try {
-    const code = await process.exited
+    const code = await child.exited
     signal.throwIfAborted()
     if (code !== 0) throw new AgentError("provider-error", undefined, "cli-login")
   } finally {
@@ -57,7 +59,8 @@ export interface CodexTiming {
   readonly totalMs: number
 }
 
-async function readDecision(stream: ReadableStream<Uint8Array<ArrayBuffer>>, signal: AbortSignal, onEvent: () => void) {
+async function readDecision(stream: ReadableStream<Uint8Array<ArrayBuffer>>, signal: AbortSignal, onEvent: () => void,
+  explain: boolean, trace?: DecisionTraceSink) {
   const reader = stream.pipeThrough(new TextDecoderStream()).getReader()
   const cancelled = () => { void reader.cancel().catch(() => {}) }
   signal.addEventListener("abort", cancelled, { once: true })
@@ -87,8 +90,11 @@ async function readDecision(stream: ReadableStream<Uint8Array<ArrayBuffer>>, sig
           promptTokens: event.usage?.input_tokens, completionTokens: event.usage?.output_tokens,
           reasoningTokens: event.usage?.reasoning_output_tokens, totalTokens: event.usage?.total_tokens,
         })
-        const action = parseAction(output, true)
-        if (!action) throw new AgentError("parse-error", usage)
+        const parsed = parseDecisionOutput(output, true, explain)
+        trace?.received({ parse: parsed ? "parsed" : "invalid", rationale: parsed?.rationale,
+          text: typeof output === "string" ? output : undefined })
+        if (!parsed) throw new AgentError("parse-error", usage)
+        const { action } = parsed
         return usage ? { ...action, usage } : action
       }
     }
@@ -102,16 +108,18 @@ export class CodexAgent implements PlayerAgent {
   private readonly binary: string
 
   constructor(
-    private readonly config: Pick<CodexModelConfig, "model" | "strategyPrompt" | "requestOptions">,
+    private readonly config: Pick<CodexModelConfig, "model" | "strategyPrompt" | "requestOptions"> & { readonly decisionRationale?: boolean },
     binary = Bun.which("codex"),
     private readonly onTiming?: (timing: CodexTiming) => void,
   ) {
+    if (process.env.ACEACE_DISABLE_CODEX === "1") throw new Error("Codex is disabled for this process")
     if (!binary) throw new Error("Install Codex CLI to use this opponent")
     this.binary = binary
   }
 
-  async decide(observation: PlayerObservation, signal: AbortSignal) {
+  async decide(observation: PlayerObservation, signal: AbortSignal, trace?: DecisionTraceSink) {
     signal.throwIfAborted()
+    if (process.env.ACEACE_DISABLE_CODEX === "1") throw new AgentError("provider-error", undefined, "cli-disabled")
     const started = performance.now()
     let workspace: string | undefined
     let stop: (() => void) | undefined
@@ -121,10 +129,13 @@ export class CodexAgent implements PlayerAgent {
     try {
       workspace = await mkdtemp(join(tmpdir(), "aceace-codex-"))
       const schema = join(workspace, "action.schema.json")
-      await writeFile(schema, JSON.stringify(actionSchema))
+      const explain = this.config.decisionRationale === true
+      const responseSchema = explain ? { ...actionSchema, properties: { ...actionSchema.properties, reason: { type: ["string", "null"] } },
+        required: [...actionSchema.required, "reason"] } : actionSchema
+      await writeFile(schema, JSON.stringify(responseSchema))
       signal.throwIfAborted()
 
-      const prompt = buildPokerPrompt(observation, this.config.strategyPrompt, true)
+      const prompt = buildPokerPrompt(observation, this.config.strategyPrompt, true, explain)
       const effort = this.config.requestOptions?.reasoning_effort ?? "low"
       const spawned = performance.now()
       const process = Bun.spawn([
@@ -142,7 +153,8 @@ export class CodexAgent implements PlayerAgent {
         void process.exited.then(cleanup, cleanup).finally(() => clearTimeout(deadline))
       }
       let firstEvent: number | undefined
-      const decision = await readDecision(process.stdout, signal, () => { firstEvent ??= performance.now() })
+      trace?.sent({ ...prompt, provider: "codex", model: this.config.model, parameters: { reasoning_effort: effort } })
+      const decision = await readDecision(process.stdout, signal, () => { firstEvent ??= performance.now() }, explain, trace)
       signal.throwIfAborted()
       // Codex reports the final action and usage before it finishes shutting down.
       if (decision && firstEvent !== undefined) {

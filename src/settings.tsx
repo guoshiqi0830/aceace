@@ -3,6 +3,7 @@ import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import { For, Show, createSignal } from "solid-js"
 import { deleteModel, localProfile, saveConfig, validateConfig, type LoadedConfig, type ModelConnection, type SaveIntent } from "./config"
 import { sessionBinding, type CredentialStore } from "./game/credentials"
+import type { RecordingMode } from "./game/recording-types"
 import { applyForm, formFields, modelForm, playerForm, type FormField, type SettingsForm } from "./settings-forms"
 import { SettingsModel } from "./settings-model"
 import { animationLabel, nextAnimationSpeed } from "./table-animation"
@@ -18,7 +19,8 @@ const preview = (text: string) => text.replace(/[\x00-\x20\x7f-\x9f]+/g, " ").tr
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 type FieldEdit = { name: string; value: string; multiline?: boolean; accept: (value: string) => void }
-type Confirmation = { question: string; detail?: string; apply: () => void; applyKey: "s" | "a" | "d" | "r"; applyLabel: string; discard?: () => void }
+type Confirmation = { question: string; detail?: string; apply: () => void; applyKey: "s" | "a" | "d" | "r" | "f"; applyLabel: string; discard?: () => void }
+const recordingModes = ["off", "public", "full"] as const
 
 export function Settings(props: {
   saved: LoadedConfig
@@ -112,10 +114,20 @@ export function Settings(props: {
     const current = draft()
     const effects = current.game.effects
     const field = effectFields[row()]
-    if (field) setDraft({ ...current, game: { effects: { ...effects, [field.key]: !effects[field.key] } } })
+    if (field) setDraft({ ...current, game: { ...current.game, effects: { ...effects, [field.key]: !effects[field.key] } } })
     else if (row() === 3) {
       const speed = nextAnimationSpeed(effects.speed)
-      setDraft({ ...current, game: { effects: { ...effects, speed: step < 0 ? nextAnimationSpeed(speed) : speed } } })
+      setDraft({ ...current, game: { ...current.game, effects: { ...effects, speed: step < 0 ? nextAnimationSpeed(speed) : speed } } })
+    } else if (row() === 5) {
+      const mode = current.game.recording ?? "public"
+      const next = recordingModes[(recordingModes.indexOf(mode) + recordingModes.length + step) % recordingModes.length]
+      const apply = (recording: RecordingMode) => setDraft({ ...current, game: { ...current.game, recording } })
+      if (next === "full") setConfirm({
+        question: "Enable private match recording?",
+        detail: "Full saves hidden cards, model prompts and explanations. Codex matches use Public.",
+        applyKey: "f", applyLabel: "Enable Full", apply: () => { apply("full") },
+      })
+      else apply(next)
     } else beginField({
       name: "Human name", value: current.human.name,
       accept: value => {
@@ -234,7 +246,7 @@ export function Settings(props: {
     const section = tab()
     if (key.name === "up" || key.name === "down") {
       key.preventDefault()
-      const size = entry ? fields().length + 1 : section === "General" ? 5 : section === "Models" ? models().length + 1
+      const size = entry ? fields().length + 1 : section === "General" ? 6 : section === "Models" ? models().length + 1
         : section === "Players" ? players().length + 1 : 2
       setRow((row() + size + (key.name === "up" ? -1 : 1)) % size)
       return
@@ -256,7 +268,7 @@ export function Settings(props: {
       return
     }
     if (key.name === "f2") { key.preventDefault(); save(); return }
-    if (section === "General" && (key.name === "return" || row() < 4 && (key.name === "left" || key.name === "right"))) {
+    if (section === "General" && (key.name === "return" || row() !== 4 && (key.name === "left" || key.name === "right"))) {
       key.preventDefault(); changeGeneral(key.name === "left" ? -1 : 1); return
     }
     if (section === "Configuration") {
@@ -291,6 +303,7 @@ export function Settings(props: {
     ...effectFields.map(field => ({ name: field.name, value: draft().game.effects[field.key] ? "On" : "Off" })),
     { name: "Animation speed", value: animationLabel[draft().game.effects.speed] },
     { name: "Human name", value: draft().human.name },
+    { name: "Recording", value: { off: "Off", public: "Public", full: "Full" }[draft().game.recording ?? "public"] },
   ]
   const credential = (entry: ModelConnection | undefined) => {
     credentialRevision()

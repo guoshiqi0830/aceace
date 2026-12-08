@@ -3,14 +3,14 @@ import { loadConfig, localProfile, type LoadedConfig } from "./config"
 import { type EffectsConfig } from "./effects-config"
 import { GameController } from "./game/controller"
 import { CredentialStore } from "./game/credentials"
-import { captureMatchSetup, createMatchSeats, type MatchSelection } from "./game/match-setup"
+import { captureMatchSetup, createMatchSeats, recordingSeats, type MatchSelection } from "./game/match-setup"
 import { HoldemEngine } from "./holdem/engine"
 import { Lobby, type LobbyDraft } from "./lobby"
 import { Settings } from "./settings"
 import { PokerTable } from "./table"
 import { nextAnimationSpeed, type AnimationSpeed } from "./table-animation"
 
-export function App(props: { initialConfig: LoadedConfig }) {
+export function App(props: { initialConfig: LoadedConfig; onMatch?: (controller: GameController | null) => void }) {
   const credentials = new CredentialStore()
   const [loaded, setLoaded] = createSignal(props.initialConfig)
   const [playing, setPlaying] = createSignal<{ controller: GameController; effects: EffectsConfig } | null>(null)
@@ -31,13 +31,21 @@ export function App(props: { initialConfig: LoadedConfig }) {
 
   function start(selection: MatchSelection): string | undefined {
     try {
-      const setup = captureMatchSetup(loaded().data, selection)
+      const config = loaded().data
+      const setup = captureMatchSetup(config, selection)
       const seats = createMatchSeats(setup, credentials)
       const match = new GameController({
         seats, maxHands: setup.maxHands,
+        recording: {
+          mode: config.game.recording ?? "public", seats: startedAt => recordingSeats(setup, seats, startedAt),
+          secrets: credentials.recordingSecrets(setup.seats.flatMap(seat => seat.type === "agent" && seat.model ? [seat.model] : [])),
+        },
         createEngine: () => new HoldemEngine({ players: [{ seatId: seats[0].seatId, stack: 1000 }, { seatId: seats[1].seatId, stack: 1000 }] }),
       })
-      if (match.startMatch()) setPlaying({ controller: match, effects: setup.effects })
+      if (match.startMatch()) {
+        props.onMatch?.(match)
+        setPlaying({ controller: match, effects: setup.effects })
+      }
       else return "Could not start match"
     } catch (error) {
       return error instanceof Error ? error.message : "Could not start match"
@@ -53,7 +61,8 @@ export function App(props: { initialConfig: LoadedConfig }) {
         <Settings saved={loaded()} credentials={credentials} onUpdate={applyConfig} reload={loadConfig} onBack={() => setSettings(false)} />
       </Show>
     }>
-      {match => <PokerTable controller={match.controller} effects={match.effects} speed={speed()} cycleSpeed={cycleSpeed} onLobby={() => setPlaying(null)} />}
+      {match => <PokerTable controller={match.controller} effects={match.effects} speed={speed()} cycleSpeed={cycleSpeed}
+        onLobby={() => { props.onMatch?.(null); setPlaying(null) }} />}
     </Show>
   )
 }

@@ -1,14 +1,18 @@
 import type { Card } from "../holdem/cards"
 import type { Action, GameEvent, HandResult, MatchSnapshot, SeatId, Street, Transition } from "../holdem/engine"
-import type { DecisionFailure, TokenUsage } from "./agent"
+import type { DecisionFailure, ProviderIssue, TokenUsage } from "./agent"
 import type { EndReason, SeatLabel } from "./controller"
 import { buildMemory, countHand, emptySeatStats, type SeatStats } from "./memory"
 import type { MemorySettings } from "./memory-settings"
 import type { PublicAction } from "./views"
+import { matchResult } from "../match-result"
+import type { FinalResult, RecordedStack } from "./recording-types"
+import type { RecordedReply, SentDecision } from "./trace"
 
-type Stacks = readonly { readonly seatId: SeatId; readonly stack: number }[]
+type Stacks = readonly RecordedStack[]
 type Hands = Extract<GameEvent, { type: "hole-cards-dealt" }>["hands"]
-type PokerEvent = Exclude<GameEvent, { type: "action-taken" | "match-ended" }>
+type PokerEvent = Exclude<GameEvent, { type: "action-taken" | "match-ended" | "hole-cards-dealt" }>
+  | { readonly type: "hole-cards-dealt"; readonly handId: number; readonly hands: readonly { readonly seatId: SeatId; readonly cards: readonly (Card | null)[] }[] }
 type AttemptIdentity = { readonly handId: number; readonly actionVersion: number; readonly seatId: SeatId; readonly requestId: number }
 
 export interface HandSummary {
@@ -26,14 +30,17 @@ export interface HandSummary {
 }
 
 type MatchEvent = PokerEvent
-  | (PublicAction & { readonly requestId?: number })
+  | (PublicAction & { readonly requestId?: number; readonly source: "human" | "agent" | "fallback" })
   | { readonly type: "match-started"; readonly seats: readonly SeatLabel[]; readonly blinds: MatchSnapshot["blinds"]; readonly startingStacks: Stacks; readonly maxHands: number | null }
-  | { readonly type: "match-ended"; readonly handId: number; readonly reason: EndReason; readonly stacks: Stacks; readonly winner: SeatId | null }
-  | { readonly type: "match-abandoned"; readonly handId: number | null; readonly stacks: Stacks; readonly pot: number }
+  | { readonly type: "match-ended"; readonly handId: number; readonly reason: EndReason; readonly stacks: Stacks; readonly result: FinalResult }
+  | { readonly type: "match-abandoned" | "match-interrupted"; readonly handId: number | null; readonly stacks: Stacks; readonly pot: number; readonly result: FinalResult }
   | (AttemptIdentity & { readonly type: "decision-requested"; readonly modelId?: string })
+  | (AttemptIdentity & { readonly type: "decision-sent"; readonly request: SentDecision; readonly redacted: boolean })
   | (AttemptIdentity & {
     readonly type: "decision-finished"; readonly failure?: DecisionFailure; readonly candidate: Action | null;
-    readonly submitted: Action | null; readonly fallback: boolean; readonly elapsedMs: number; readonly usage?: TokenUsage
+    readonly submitted: Action | null; readonly fallback: boolean; readonly elapsedMs: number; readonly usage?: TokenUsage;
+    readonly legality?: "legal" | "illegal"; readonly response?: RecordedReply;
+    readonly parseStatus: "parsed" | "invalid" | "not-parsed"; readonly providerIssue?: ProviderIssue
   })
 
 export type MatchRecord = MatchEvent & { readonly matchId: string; readonly sequence: number; readonly at: number }
@@ -61,17 +68,28 @@ export class MatchHistory {
   readonly #stats = new Map<SeatId, SeatStats>()
   #hand?: BuildingHand
   #latestStacks: Stacks
+  readonly #opening: ReadonlyMap<SeatId, number>
+  #recordListener?: (record: MatchRecord) => void
+  readonly started: Extract<MatchRecord, { type: "match-started" }>
   #finished = false
 
   constructor(initial: MatchSnapshot, seats: readonly SeatLabel[], maxHands: number | null) {
     this.#latestStacks = stacks(initial)
+    this.#opening = new Map(this.#latestStacks.map(({ seatId, stack }) => [seatId, stack]))
     for (const { seatId } of seats) this.#stats.set(seatId, emptySeatStats())
-    this.#append({ type: "match-started", seats, blinds: initial.blinds, startingStacks: this.#latestStacks, maxHands })
+    this.#append({ type: "match-started", seats: seats.map(({ seatId, name, type }) => ({ seatId, name, type })),
+      blinds: initial.blinds, startingStacks: this.#latestStacks, maxHands })
+    this.started = this.#records[0] as typeof this.started
   }
 
   snapshot() {
     // This trusted in-process view includes hidden deals. Agents only receive memoryFor().
     return structuredClone({ matchId: this.matchId, records: this.#records, hands: this.#completed.map(hand => hand.summary) })
+  }
+
+  publishRecords(listener: (record: MatchRecord) => void) {
+    for (const record of this.#records) listener(record)
+    this.#recordListener = listener
   }
 
   memoryFor(seatId: SeatId, settings: MemorySettings) {
@@ -90,13 +108,18 @@ export class MatchHistory {
     this.#append({ type: "decision-requested", handId, actionVersion, seatId, requestId, modelId })
   }
 
+  decisionSent(identity: AttemptIdentity, request: SentDecision, redacted: boolean) {
+    const { handId, actionVersion, seatId, requestId } = identity
+    this.#append({ type: "decision-sent", handId, actionVersion, seatId, requestId, request, redacted })
+  }
+
   decisionFinished(identity: AttemptIdentity, result: Pick<Extract<MatchEvent, { type: "decision-finished" }>,
-    "failure" | "candidate" | "submitted" | "fallback" | "elapsedMs" | "usage">) {
+    "failure" | "candidate" | "submitted" | "fallback" | "elapsedMs" | "usage" | "legality" | "response" | "parseStatus" | "providerIssue">) {
     const { handId, actionVersion, seatId, requestId } = identity
     this.#append({ type: "decision-finished", handId, actionVersion, seatId, requestId, ...result })
   }
 
-  accept(transition: Accepted, endReason: EndReason | null, requestId?: number) {
+  accept(transition: Accepted, endReason: EndReason | null, requestId?: number, source: "human" | "agent" | "fallback" = "human") {
     for (const event of transition.events) {
       if (event.type === "match-ended") continue // Both engine and hand-limit endings use the same record.
       if (event.type === "hand-started") {
@@ -110,7 +133,7 @@ export class MatchHistory {
       if (event.type === "action-taken") {
         const action = { ...event, street: hand.street }
         hand.actions[hand.street].push(action)
-        this.#append({ ...action, requestId })
+        this.#append({ ...action, requestId, source })
       } else this.#append(event)
 
       if ((event.type === "blind-posted" || event.type === "action-taken") && event.stack === 0 && event.amount > 0) {
@@ -140,18 +163,26 @@ export class MatchHistory {
     }
     if (endReason) {
       this.#finished = true
+      const score = matchResult(transition.snapshot, endReason, this.#opening)
+      const outcome = endReason === "bust" && score.seatId !== null ? { kind: "bust", winner: score.seatId } as const
+        : score.seatId !== null ? { kind: "hand-limit", leader: score.seatId } as const : { kind: "tie" } as const
       this.#append({ type: "match-ended", handId: transition.snapshot.hand!.id, reason: endReason,
-        stacks: stacks(transition.snapshot), winner: transition.snapshot.winner })
+        stacks: stacks(transition.snapshot), result: { ...outcome, players: score.players, pot: 0 } })
     }
   }
 
-  abandon(snapshot: MatchSnapshot) {
+  abandon(snapshot: MatchSnapshot, interrupted = false) {
     if (this.#finished) return
     this.#finished = true
-    this.#append({ type: "match-abandoned", handId: snapshot.hand?.id ?? null, stacks: stacks(snapshot), pot: snapshot.hand?.pot ?? 0 })
+    const players = stacks(snapshot)
+    const pot = snapshot.hand?.pot ?? 0
+    this.#append({ type: interrupted ? "match-interrupted" : "match-abandoned", handId: snapshot.hand?.id ?? null, stacks: players, pot,
+      result: { kind: interrupted ? "interrupted" : "abandoned", players, pot } })
   }
 
   #append(event: MatchEvent) {
-    this.#records.push({ ...structuredClone(event), matchId: this.matchId, sequence: this.#records.length + 1, at: Date.now() })
+    const record = { ...structuredClone(event), matchId: this.matchId, sequence: this.#records.length + 1, at: Date.now() }
+    this.#records.push(record)
+    this.#recordListener?.(record)
   }
 }

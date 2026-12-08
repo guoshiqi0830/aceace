@@ -1,6 +1,7 @@
 {
   "version": 1,
   "game": {
+    "recording": "public",
     "effects": {
       "motion": true,
       "actionFeedback": true,
@@ -59,7 +60,8 @@
       "name": "The Rock",
       "modelId": "deepseek",
       "strategyPrompt": "Prefer lower variance and bet for clear value.",
-      "memory": { "enabled": false }
+      "memory": { "enabled": false },
+      "decisionRationale": true
     },
     {
       "id": "luna",

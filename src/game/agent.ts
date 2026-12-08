@@ -1,5 +1,6 @@
 import type { Action } from "../holdem/engine"
 import type { PlayerObservation } from "./views"
+import type { DecisionTraceSink } from "./trace"
 
 export const DEFAULT_TIMEOUT_MS = 15_000
 
@@ -22,11 +23,11 @@ export function readTokenUsage(counts: Partial<Record<keyof TokenUsage, unknown>
 export type AgentDecision = Action & { readonly usage?: TokenUsage }
 
 export interface PlayerAgent {
-  decide(observation: PlayerObservation, signal: AbortSignal): Promise<AgentDecision>
+  decide(observation: PlayerObservation, signal: AbortSignal, trace?: DecisionTraceSink): Promise<AgentDecision>
 }
 
 export type DecisionFailure = "timeout" | "provider-error" | "parse-error" | "illegal-action" | "cancelled"
-export type ProviderIssue = "authentication" | "request-rejected" | "rate-limit" | "network" | "cli-missing" | "cli-login"
+export type ProviderIssue = "authentication" | "request-rejected" | "rate-limit" | "network" | "cli-missing" | "cli-login" | "cli-disabled"
 
 export class AgentError extends Error {
   constructor(readonly kind: "provider-error" | "parse-error", readonly usage?: TokenUsage, readonly providerIssue?: ProviderIssue) {

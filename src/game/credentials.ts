@@ -54,4 +54,16 @@ export class CredentialStore {
     try { return this.resolve(model) ? "Configured" : "Not required" }
     catch { return "Missing" }
   }
+
+  recordingSecrets(models: readonly ModelConfig[]): string[] {
+    const secrets = new Set(this.#sessions.values())
+    for (const model of models) {
+      if (model.provider !== "openai-compatible") continue
+      try {
+        const secret = this.resolve(model)
+        if (secret) secrets.add(secret)
+      } catch { /* Missing credentials have no value to redact. */ }
+    }
+    return [...secrets]
+  }
 }

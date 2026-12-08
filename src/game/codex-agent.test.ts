@@ -121,6 +121,28 @@ test("rejects malformed Codex output and kills a cancelled process", async () =>
   }, `await Bun.sleep(10000)`)
 })
 
+test("the opt-in Codex schema accepts a rationale or null without capturing reasoning events", async () => {
+  const received: unknown[] = []
+  for (const reason of ["A short decision explanation.", null]) {
+    await withFakeCli(async binary => {
+      const agent = new CodexAgent({ model: "fixture", decisionRationale: true }, binary)
+      expect(await agent.decide(observation(), AbortSignal.timeout(4000), {
+        sent: () => {}, received: reply => { received.push(reply) },
+      })).toEqual({ type: "call" })
+    }, `
+      const schema = await Bun.file(args[args.indexOf("--output-schema") + 1]).json()
+      if (!schema.required.includes("reason") || !schema.properties.reason.type.includes("null")) process.exit(3)
+      if (!prompt.split("\\n\\n")[0].includes("reason field")) process.exit(4)
+      emit({type:"item.completed", item:{type:"reasoning",text:"raw CLI reasoning"}})
+      answer({ action:"call", to:null, reason:${JSON.stringify(reason)} })
+      emit({type:"turn.completed"})
+    `)
+  }
+  expect(received[0]).toMatchObject({ parse: "parsed", rationale: "A short decision explanation." })
+  expect(received[1]).toMatchObject({ parse: "parsed", rationale: undefined })
+  expect(JSON.stringify(received)).not.toContain("raw CLI reasoning")
+})
+
 test("Codex sends the same separate memory and current observation as the HTTP prompt", async () => {
   const current = observation()
   const memory = { completedHands: 1, omittedHands: 1, recentHands: [] }

@@ -1,6 +1,10 @@
 import type { Action, ActionInput, HoldemEngine, SeatId, Submission, Transition } from "../holdem/engine"
-import { AgentError, isTimeoutMs, readTokenUsage, type AgentDecision, type DecisionFailure, type PlayerAgent, type TokenUsage } from "./agent"
+import { AgentError, isTimeoutMs, readTokenUsage, type AgentDecision, type DecisionFailure, type PlayerAgent, type ProviderIssue, type TokenUsage } from "./agent"
 import { MatchHistory } from "./match-history"
+import { MatchRecorder, type RecordingOptions } from "./match-recorder"
+import { CodexAgent } from "./codex-agent"
+import type { RecordingStatus } from "./recording-types"
+import type { DecisionTraceSink, RecordedReply } from "./trace"
 import type { MemorySettings } from "./memory-settings"
 import { observePlayer, projectEvents, projectTable, type PlayerObservation, type TableView, type Viewpoint, type VisibleGameEvent } from "./views"
 
@@ -63,6 +67,7 @@ export interface GameState {
   readonly maxHands: number | null
   readonly endReason: EndReason | null
   readonly decisions: readonly DecisionRecord[]
+  readonly recording?: RecordingStatus
 }
 
 export interface GameClock {
@@ -84,6 +89,7 @@ interface GameOptions {
   readonly clock?: GameClock
   readonly actionDelayMs?: number
   readonly handDelayMs?: number
+  readonly recording?: RecordingOptions
 }
 
 interface PendingDecision {
@@ -93,6 +99,7 @@ interface PendingDecision {
   readonly abort: AbortController
   readonly started: number
   readonly rememberedHands?: number
+  response?: RecordedReply
   clearDeadline: () => void
 }
 
@@ -136,6 +143,7 @@ export class GameController {
   #state: GameState
   #engine: HoldemEngine | null = null
   #history: MatchHistory | null = null
+  #recorder?: MatchRecorder
   #pending: PendingDecision | null = null
   #scheduled: { matchId: number; cancel: () => void } | null = null
   #batchId = 0
@@ -174,6 +182,10 @@ export class GameController {
     return this.#history?.snapshot() ?? null
   }
 
+  async flushRecording() {
+    await this.#recorder?.flush()
+  }
+
   getDecisionWait(): DecisionWait | null {
     const request = this.#pending
     if (!request) return null
@@ -199,10 +211,11 @@ export class GameController {
     if (!first.ok) return false
     this.#engine = engine
     this.#state = {
-      ...this.#state, matchId: ++lastMatchId, completedHands: 0, endReason: null, decisions: [],
+      ...this.#state, matchId: ++lastMatchId, completedHands: 0, endReason: null, decisions: [], recording: undefined,
       playback: this.#state.viewpoint.kind === "player" ? "manual" : this.#viewportAvailable ? "playing" : "paused",
     }
     this.#history = new MatchHistory(initial, this.#state.seats, this.#state.maxHands)
+    this.#startRecording(this.#history)
     return this.#publishTransition(first, projectTable(initial, this.#state.viewpoint, []))
   }
 
@@ -279,6 +292,24 @@ export class GameController {
     this.#close("exited")
   }
 
+  interrupt(): void {
+    this.#close("exited", true)
+  }
+
+  #startRecording(history: MatchHistory) {
+    this.#recorder = undefined
+    const options = this.options.recording
+    if (!options || options.mode === "off") return
+    const codex = this.options.seats.some(seat => seat.type === "agent" && seat.agent instanceof CodexAgent)
+    const mode = options.mode === "full" && codex ? "public" : options.mode
+    const recorder = new MatchRecorder(history.started, { ...options, mode }, recording => {
+      if (this.#recorder === recorder) this.#publish({ ...this.#state, recording })
+    })
+    this.#recorder = recorder
+    this.#state = { ...this.#state, recording: recorder.status }
+    history.publishRecords(record => recorder.append(record))
+  }
+
   #canControlPlayback(): boolean {
     const { phase, playback, confirmLobby } = this.#state
     return playback !== "manual" && !confirmLobby && phase !== "ready" && phase !== "exited" && phase !== "match-ended"
@@ -349,19 +380,20 @@ export class GameController {
     pending.abort.abort()
     const cancelled = { ...this.#decisionInfo(pending), source: "agent", failure: "cancelled", action: null } as const
     this.#history?.decisionFinished(cancelled, {
-      failure: "cancelled", candidate: null, submitted: null, fallback: false, elapsedMs: cancelled.elapsedMs,
+      failure: "cancelled", candidate: null, submitted: null, fallback: false, elapsedMs: cancelled.elapsedMs, parseStatus: "not-parsed",
     })
     return { ...this.#state, thinking: false, decisions: [...this.#state.decisions, cancelled] }
   }
 
-  #close(phase: "ready" | "exited") {
+  #close(phase: "ready" | "exited", interrupted = false) {
     const stopped = this.#stopProgress()
-    if (this.#engine) this.#history?.abandon(this.#engine.getSnapshot())
+    if (this.#engine) this.#history?.abandon(this.#engine.getSnapshot(), interrupted)
     this.#engine = null
     this.#publish({ ...stopped, phase, table: null, batch: null, confirmLobby: false })
   }
 
-  #publishTransition(transition: Transition, before: TableView, record?: Omit<DecisionRecord, "action">, candidate: Action | null = null): boolean {
+  #publishTransition(transition: Transition, before: TableView, record?: Omit<DecisionRecord, "action">,
+    evidence?: { candidate: Action | null; response?: RecordedReply; providerIssue?: ProviderIssue }): boolean {
     if (!transition.ok) return false
     const { matchId, viewpoint, maxHands } = this.#state
     const events = projectEvents(transition.events, viewpoint, before.hand?.street ?? "preflop")
@@ -380,11 +412,15 @@ export class GameController {
     if (record?.requestId !== undefined && committed) {
       const { promptTokens, completionTokens, reasoningTokens, totalTokens } = record.usage ?? {}
       this.#history?.decisionFinished({ ...record, requestId: record.requestId }, {
-        failure: record.failure, candidate, submitted: committed.action, fallback: record.source === "fallback",
+        failure: record.failure, candidate: evidence?.candidate ?? null, submitted: committed.action, fallback: record.source === "fallback",
         elapsedMs: record.elapsedMs ?? 0, usage: readTokenUsage({ promptTokens, completionTokens, reasoningTokens, totalTokens }),
+        response: evidence?.response, providerIssue: evidence?.providerIssue,
+        legality: record.source === "agent" ? "legal" : record.failure === "illegal-action" ? "illegal" : undefined,
+        parseStatus: evidence?.response?.parse ?? (record.failure === "parse-error" ? "invalid"
+          : record.source === "agent" || record.failure === "illegal-action" ? "parsed" : "not-parsed"),
       })
     }
-    this.#history?.accept(transition, endReason, record?.requestId)
+    this.#history?.accept(transition, endReason, record?.requestId, record?.source)
     const table = projectTable(transition.snapshot, viewpoint, history)
     const batch = { matchId, batchId: ++this.#batchId, before, after: table, events }
     this.#publish({ ...this.#state, table, batch, completedHands, endReason, decisions, thinking: false, phase: table.hand?.result ? "settling" : "presenting" })
@@ -402,12 +438,41 @@ export class GameController {
   async #decide(request: PendingDecision, observation: PlayerObservation) {
     let decision: AgentDecision
     try {
-      decision = await request.seat.agent.decide(observation, request.abort.signal)
+      decision = await request.seat.agent.decide(observation, request.abort.signal, this.#traceFor(request))
     } catch (error) {
-      this.#finishDecision(request, undefined, error instanceof AgentError ? error.kind : "provider-error", error instanceof AgentError ? error.usage : undefined)
+      this.#finishDecision(request, undefined, error instanceof AgentError ? error.kind : "provider-error",
+        error instanceof AgentError ? error.usage : undefined, error instanceof AgentError ? error.providerIssue : undefined)
       return
     }
     this.#finishDecision(request, decision)
+  }
+
+  #traceFor(request: PendingDecision): DecisionTraceSink | undefined {
+    const recorder = this.#recorder
+    const history = this.#history
+    if (recorder?.mode !== "full" || !history) return
+    const active = () => this.#pending === request && recorder.status.status !== "error"
+    let sent = false
+    return {
+      protect: secret => { if (active()) recorder.redactor.add(secret) },
+      sent: payload => {
+        if (sent || !active()) return
+        sent = true
+        const redactor = recorder.redactor
+        const model = redactor.text(payload.model)
+        const protocol = redactor.text(payload.protocol)
+        const input = redactor.text(payload.input)
+        const parameters = redactor.clean(payload.parameters)
+        history.decisionSent({ ...request.turn, requestId: request.id }, {
+          provider: payload.provider, model: model.text, protocol: protocol.text, input: input.text, parameters, promptVersion: 1,
+        }, model.redacted || protocol.redacted || input.redacted || JSON.stringify(parameters) !== JSON.stringify(payload.parameters))
+      },
+      received: reply => {
+        if (sent && active() && !request.response && this.#clock.now() - request.started < request.seat.timeoutMs) {
+          request.response = recorder.redactor.reply(reply)
+        }
+      },
+    }
   }
 
   #decisionInfo(request: PendingDecision) {
@@ -418,7 +483,7 @@ export class GameController {
     }
   }
 
-  #finishDecision(request: PendingDecision, decision?: AgentDecision, failure?: DecisionFailure, usage?: TokenUsage) {
+  #finishDecision(request: PendingDecision, decision?: AgentDecision, failure?: DecisionFailure, usage?: TokenUsage, providerIssue?: ProviderIssue) {
     const { phase, table, matchId, confirmLobby } = this.#state
     if (this.#pending !== request || confirmLobby || phase !== "agent" || !table || !this.#engine
       || !sameTurn(request.turn, identifyTurn(table, matchId))) return
@@ -428,14 +493,15 @@ export class GameController {
       failure = "timeout"
       decision = undefined
       usage = undefined
+      providerIssue = undefined
       request.abort.abort()
     }
     const info = { ...this.#decisionInfo(request), usage: decision?.usage ?? usage }
-    const candidate = candidateAction(decision)
-    if (decision && this.#publishTransition(this.#engine.submit({ ...request.turn, action: decision }), table, { ...info, source: "agent" }, candidate)) return
+    const evidence = { candidate: candidateAction(decision), response: failure === "timeout" ? undefined : request.response, providerIssue }
+    if (decision && this.#publishTransition(this.#engine.submit({ ...request.turn, action: decision }), table, { ...info, source: "agent" }, evidence)) return
 
     const legal = this.#engine.getSnapshot().hand?.legalActions ?? []
     const fallback: Action = { type: legal.some(({ type }) => type === "check") ? "check" : "fold" }
-    this.#publishTransition(this.#engine.submit({ ...request.turn, action: fallback }), table, { ...info, source: "fallback", failure: failure ?? "illegal-action" }, candidate)
+    this.#publishTransition(this.#engine.submit({ ...request.turn, action: fallback }), table, { ...info, source: "fallback", failure: failure ?? "illegal-action" }, evidence)
   }
 }

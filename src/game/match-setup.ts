@@ -5,6 +5,8 @@ import { CredentialStore } from "./credentials"
 import type { SeatController } from "./controller"
 import { defaultMemory } from "./memory-settings"
 import { createModelAgent } from "./model-agent"
+import { httpRequestParameters } from "./model-config"
+import type { RecordedSeat } from "./recording-types"
 
 export interface MatchSelection {
   readonly mode: "human" | "spectator"
@@ -28,7 +30,23 @@ export function captureMatchSetup(config: GameConfig, selection: MatchSelection)
     selection.mode === "human" ? { type: "human", name: config.human.name } : agent(selection.firstPlayer),
     agent(selection.secondPlayer),
   ]
-  return structuredClone({ seats, effects: config.game.effects, maxHands: selection.maxHands })
+  return structuredClone({ seats, effects: config.game.effects, maxHands: selection.maxHands, mode: selection.mode })
+}
+
+export function recordingSeats(setup: ReturnType<typeof captureMatchSetup>, seats: readonly SeatController[], startedAt: number): RecordedSeat[] {
+  return setup.seats.map((entry, index) => {
+    const { seatId, name, type } = seats[index]
+    if (entry.type === "human") return { seatId, name, type }
+    const { profile, model } = entry
+    if (!model) return { seatId, name, type, profileId: profile.id, provider: "local", timeoutMs: DEFAULT_TIMEOUT_MS }
+    return {
+      seatId, name, type, profileId: profile.id, provider: model.provider, connectionId: model.id, modelId: model.model,
+      timeoutMs: model.timeoutMs, memory: { ...(profile.memory ?? defaultMemory) },
+      decisionRationale: profile.decisionRationale === true,
+      requestOptions: model.provider === "codex" ? { reasoning_effort: model.requestOptions?.reasoning_effort ?? "low" } : httpRequestParameters(model),
+      strategy: { version: 1, prompt: profile.strategyPrompt ?? "", createdAt: startedAt },
+    }
+  })
 }
 
 export function createMatchSeats(setup: ReturnType<typeof captureMatchSetup>, credentials = new CredentialStore()): [SeatController, SeatController] {
@@ -36,7 +54,7 @@ export function createMatchSeats(setup: ReturnType<typeof captureMatchSetup>, cr
     if (entry.type === "human") return { ...entry, seatId }
     const { profile, model } = entry
     if (!model) return { type: "agent", seatId, name: profile.name, agent: new LocalBot(undefined, 280), timeoutMs: DEFAULT_TIMEOUT_MS }
-    const config = { ...model, strategyPrompt: profile.strategyPrompt }
+    const config = { ...model, strategyPrompt: profile.strategyPrompt, decisionRationale: profile.decisionRationale }
     return {
       type: "agent", seatId, name: profile.name, modelId: model.id, timeoutMs: model.timeoutMs,
       memory: { ...(profile.memory ?? defaultMemory) }, agent: createModelAgent(config, credentials),
