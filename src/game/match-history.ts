@@ -84,7 +84,8 @@ export class MatchHistory {
   readonly started: Extract<MatchRecord, { type: "match-started" }>
   #finished = false
 
-  constructor(initial: MatchSnapshot, seats: readonly SeatLabel[], maxHands: number | null) {
+  constructor(initial: MatchSnapshot, seats: readonly SeatLabel[], maxHands: number | null,
+    private readonly strategyForDisplay: (strategy: StrategyVersion) => StrategyVersion = strategy => strategy) {
     this.#latestStacks = stacks(initial)
     this.#opening = new Map(this.#latestStacks.map(({ seatId, stack }) => [seatId, stack]))
     for (const { seatId } of seats) this.#stats.set(seatId, emptySeatStats())
@@ -119,12 +120,13 @@ export class MatchHistory {
     this.#strategies.set(seatId, [Object.freeze({ seatId, version: 1, prompt, createdAt: this.started.at })])
   }
 
-  strategy(seatId: SeatId): StrategyVersion | undefined {
-    return this.#strategies.get(seatId)?.at(-1)
+  strategy(seatId: SeatId, version?: number): StrategyVersion | undefined {
+    const versions = this.#strategies.get(seatId)
+    return version === undefined ? versions?.at(-1) : versions?.[version - 1]
   }
 
   strategies(seatId: SeatId): readonly StrategyVersion[] {
-    return structuredClone(this.#strategies.get(seatId) ?? [])
+    return (this.#strategies.get(seatId) ?? []).map(strategy => structuredClone(this.strategyForDisplay(strategy)))
   }
 
   updateStrategy(seatId: SeatId, prompt: string, effectiveFrom?: StrategyVersion["effectiveFrom"]) {
@@ -135,7 +137,7 @@ export class MatchHistory {
       ...(effectiveFrom ? { effectiveFrom: Object.freeze({ ...effectiveFrom }) } : {}),
     })
     versions.push(strategy)
-    this.#append({ ...strategy, type: "strategy-updated", previousVersion: previous.version })
+    this.#append({ ...this.strategyForDisplay(strategy), type: "strategy-updated", previousVersion: previous.version })
     return strategy
   }
 

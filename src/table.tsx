@@ -1,26 +1,22 @@
 import { CliRenderEvents, TextAttributes, type CliRendererFrameEvent } from "@opentui/core"
 import { onResize, useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid"
-import { For, Show, batch, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
+import { Show, batch, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { ActionPanel, actionPanelHeight } from "./action-panel"
-import { Card } from "./card"
-import { Seat } from "./seat"
+import { TableFelt } from "./table-felt"
 import { HistoryPanel } from "./history-panel"
 import { Inspector } from "./inspector"
-import type { Card as CardValue } from "./holdem/cards"
 import type { ActionInput, LegalAction, SeatId } from "./holdem/engine"
 import type { BatchIdentity, DecisionWait, GameController } from "./game/controller"
 import { latestVisibleDecision, TablePresentation } from "./game/presentation"
 import type { TablePlayer, TableView } from "./game/views"
 import { matchResult } from "./match-result"
 import { actionShortcut, isAmountEditKey, needsAllInConfirmation, type ActionMenu } from "./player-input"
-import { seatIsFeatured, tableFits } from "./table-layout"
-import { animatedBoardCard, animatedPot, animationLabel, isAllIn, type AnimationSpeed } from "./table-animation"
+import { tableFits } from "./table-layout"
+import { animationLabel, type AnimationSpeed } from "./table-animation"
 import { defaultEffects, type EffectsConfig } from "./effects-config"
 import { useTableMotion, type TableAnchors } from "./table-replay"
-import { chips, colors, decisionLabel, seatName } from "./table-theme"
+import { colors, decisionLabel, seatName } from "./table-theme"
 import { wagerPresets } from "./wager-presets"
-
-const slots = [0, 1, 2, 3, 4]
 
 export function PokerTable(props: {
   controller: GameController
@@ -200,12 +196,6 @@ export function PokerTable(props: {
   const handId = createMemo(() => hand()?.id)
   createEffect(on(handId, () => setHistoryOffset(0)))
 
-  const resultTitle = () => {
-    const result = hand()?.result
-    if (!result) return ""
-    const winner = result.winners[0]
-    return result.winners.length > 1 ? "Split pot" : winner === humanSeat() ? "You win" : `${name(winner)} wins`
-  }
   const handDelta = (player: TablePlayer) => {
     const start = opening()
     if (!start || !hand()?.result || start.handId !== hand()?.id) return
@@ -391,23 +381,6 @@ export function PokerTable(props: {
     }
   })
 
-  function winningCard(card: CardValue | undefined) {
-    const result = displayedResult()
-    return card !== undefined && result?.reason === "showdown"
-      && result.hands.some(({ seatId, value }) => result.winners.includes(seatId) && value.cards.includes(card))
-  }
-
-  const displayedResult = () => {
-    const effect = motion.frame()?.effect
-    return hand()?.result ?? (effect?.kind === "award" && effect.result.reason === "showdown" ? effect.result : null)
-  }
-  const borderColor = () => {
-    const effect = motion.frame()?.effect
-    if (effect?.kind === "chips" && effect.feedback && effect.event.type === "action-taken" && isAllIn(effect.event)) return colors.gold
-    return effect?.kind === "award" && effect.win?.level === "Huge Win" ? colors.gold : colors.border
-  }
-  const boardCard = (slot: number) => animatedBoardCard(motion.frame(), slot, hand()?.board[slot])
-
   const history = () => (
     <HistoryPanel history={shown()?.history ?? []} decisions={state().decisions} seats={state().seats}
       rows={historyRows()} offset={Math.min(historyOffset(), Math.max(0, (shown()?.history.length ?? 0) - historyRows()))} />
@@ -446,45 +419,8 @@ export function PokerTable(props: {
               </box>
               <box flexGrow={1} minHeight={0} flexDirection="row" gap={1}>
                 <Show when={!viewingHistory()} fallback={history()}>
-                  <box flexGrow={1} minWidth={0} border borderStyle="rounded" borderColor={borderColor()}
-                    alignItems="center" justifyContent="space-around" backgroundColor={colors.felt}>
-                    <Show when={hand()}>
-                      {(current) => (
-                        <>
-                          <Seat player={view().players[1]} name={name(view().players[1].seatId)} view={view()} hand={current()}
-                            featured={seatIsFeatured(state().viewpoint, view().players[1].seatId)} delta={handDelta(view().players[1])} compact={compact()}
-                            result={displayedResult()} motion={motion.frame()} anchors={anchors.seats.get(view().players[1].seatId)!} decisions={state().decisions} />
-                          <box alignItems="center" width="100%" gap={compact() ? 0 : 1}>
-                            <box flexDirection="row" alignItems="center" gap={1}>
-                              <box ref={box => { anchors.deck = box }}><text fg={colors.dim}>▰</text></box>
-                              <text fg={colors.muted}>
-                                {current().result ? (current().result?.reason === "showdown" ? "SHOWDOWN" : "BY FOLD") : current().street.toUpperCase()}
-                              </text>
-                              <box ref={box => { anchors.pot = box }}>
-                                <text fg={colors.gold} bg={colors.panel} attributes={TextAttributes.BOLD}>
-                                  {` ● ${current().result ? `${chips(current().result!.pot)} AWARDED` : `POT ${chips(animatedPot(motion.frame(), current().pot))}`} `}
-                                </text>
-                              </box>
-                            </box>
-                            <box flexDirection="row" gap={compact() ? 1 : 2}>
-                              <For each={slots}>
-                                {(slot) => <Card compact={compact()} card={boardCard(slot).card} flip={boardCard(slot).flip}
-                                  highlight={winningCard(current().board[slot])} anchor={box => { anchors.board[slot] = box }} />}
-                              </For>
-                            </box>
-                            <Show when={resultTitle()}>
-                              {(heading) => <text fg={colors.gold} maxWidth="90%" height={1} wrapMode="none" truncate
-                                attributes={TextAttributes.BOLD}>{`Hand result · ${heading()}`}</text>}
-                            </Show>
-                          </box>
-                          <Seat player={view().players[0]} name={name(view().players[0].seatId)} view={view()} hand={current()}
-                            delta={handDelta(view().players[0])} compact={compact()} lower featured={seatIsFeatured(state().viewpoint, view().players[0].seatId)}
-                            result={displayedResult()} motion={motion.frame()} anchors={anchors.seats.get(view().players[0].seatId)!} decisions={state().decisions} />
-                        </>
-                      )}
-                    </Show>
-                    <table-motion position="absolute" width="100%" height="100%" zIndex={1} frame={motion.frame()} anchors={anchors} />
-                  </box>
+                  <TableFelt view={view()} seats={state().seats} viewpoint={state().viewpoint} compact={compact()}
+                    motion={motion.frame()} anchors={anchors} decisions={state().decisions} delta={handDelta} />
                   <Show when={wide()}>
                     <box width={30} flexShrink={0}>{history()}</box>
                   </Show>
@@ -500,6 +436,7 @@ export function PokerTable(props: {
       </Show>
     </box>
   }>
-    <Inspector controller={controller} seats={state().seats} onClose={() => setInspectorOpen(false)} />
+    <Inspector source={controller} editor={controller} seats={state().seats}
+      status={state().endReason ? "Match ended" : "Paused"} onClose={() => setInspectorOpen(false)} />
   </Show>
 }

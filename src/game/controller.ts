@@ -216,15 +216,18 @@ export class GameController {
 
   updateStrategy(seatId: SeatId, prompt: string): StrategyVersion | undefined {
     if (!this.canEditStrategy(seatId)) return
+    this.#redactor.validateStrategy(prompt)
+    const seat = this.options.seats.find(entry => entry.seatId === seatId)
+    if (seat?.type === "agent") seat.agent.validateStrategy?.(prompt)
     const hand = this.#state.table?.hand
     const effectiveFrom = hand?.actingSeat === seatId ? { handId: hand.id, actionVersion: hand.actionVersion } : undefined
-    const strategy = this.#history?.updateStrategy(seatId, this.#redactor.text(prompt).text, effectiveFrom)
-    return structuredClone(strategy)
+    const strategy = this.#history?.updateStrategy(seatId, prompt, effectiveFrom)
+    return strategy && structuredClone(this.#redactor.strategy(strategy))
   }
 
   restoreStrategy(seatId: SeatId, version: number): StrategyVersion | undefined {
     if (!this.canEditStrategy(seatId)) return
-    const source = this.#history?.strategies(seatId).find(entry => entry.version === version)
+    const source = this.#history?.strategy(seatId, version)
     if (source) return this.updateStrategy(seatId, source.prompt)
   }
 
@@ -248,6 +251,10 @@ export class GameController {
 
   startMatch(): boolean {
     if (this.#state.phase !== "ready") return false
+    const redactor = new RecordRedactor([...(this.options.traceSecrets ?? []), ...(this.options.recording?.secrets ?? [])])
+    for (const seat of this.options.seats) {
+      if (seat.type === "agent") redactor.validateStrategy(seat.agent.modelInfo?.strategyPrompt ?? "")
+    }
     const engine = this.options.createEngine()
     const initial = engine.getSnapshot()
     if (!initial.players.every(({ seatId }) => this.options.seats.some((seat) => seat.seatId === seatId))) {
@@ -260,11 +267,11 @@ export class GameController {
       ...this.#state, matchId: ++lastMatchId, completedHands: 0, endReason: null, decisions: [], recording: undefined,
       playback: this.#state.viewpoint.kind === "player" ? "manual" : this.#viewportAvailable ? "playing" : "paused",
     }
-    this.#history = new MatchHistory(initial, this.#state.seats, this.#state.maxHands)
-    this.#redactor = new RecordRedactor([...(this.options.traceSecrets ?? []), ...(this.options.recording?.secrets ?? [])])
+    this.#redactor = redactor
+    this.#history = new MatchHistory(initial, this.#state.seats, this.#state.maxHands, strategy => redactor.strategy(strategy))
     for (const seat of this.options.seats) {
       const model = seat.type === "agent" ? seat.agent.modelInfo : undefined
-      if (model) this.#history.startStrategy(seat.seatId, this.#redactor.text(model.strategyPrompt ?? "").text)
+      if (model) this.#history.startStrategy(seat.seatId, model.strategyPrompt ?? "")
     }
     this.#startRecording(this.#history)
     return this.#publishTransition(first, projectTable(initial, this.#state.viewpoint, []))
@@ -525,7 +532,7 @@ export class GameController {
         sent = true
         const model = redactor.text(payload.model)
         const protocol = redactor.text(payload.protocol)
-        const input = redactor.text(payload.input)
+        const input = redactor.input(payload.input)
         const parameters = redactor.clean(payload.parameters)
         history.decisionSent({ ...request.turn, requestId: request.id }, {
           provider: payload.provider, model: model.text, protocol: protocol.text, input: input.text, parameters,

@@ -46,6 +46,24 @@ bun run start
 
 策略为每场比赛的每个座位从 v1 起独立编号。应用编辑或恢复旧策略都会追加版本，只影响该座位的后续请求。本场已提交的动作及原玩家档案保持原样。Local Bot 使用固定策略。Inspector 展示已收到的模型理由及供应商可用的摘要，等待中显示请求编号与耗时。
 
+策略按确认的文本发送，已知认证凭据出现在策略中时会拒绝开赛或应用。脱敏副本用于记录和展示，恢复策略时使用本场保留的原文。若当前策略的展示副本经过脱敏，`E` 打开完整替换编辑器。
+
+### 历史比赛与回放
+
+从大厅选 **History**，用方向键或翻页键浏览，按 `R` 刷新。列表按开始时间排序，先读元数据。按 `Enter` 查看详情并校验事件，再按一次进入回放。损坏记录只展示可验证的前缀，未知版本显示原因。仍标记 Running 的记录可能正在写入，可按 `R` 重新校验。
+
+| 回放按键 | 行为 |
+| --- | --- |
+| `P` / 空格 | 播放或暂停 |
+| `S` / `→`、`←` | 前进一步、后退一步 |
+| `[` / `]` | 上一手、下一手 |
+| `R`、`M` | 回到开始、切换动画速度 |
+| `I`、`H` | 只读 Inspector、行动日志 |
+| `O` | Full 记录在正常视角和全知视角之间切换 |
+| `Esc` | 返回详情或列表 |
+
+回放全程离线，从已校验的历史事件重建牌桌。每一步是一手的开始或一个行动及其直接引发的事件，模型等待时间只作为决策数据展示。Full 默认按当时的公开视角播放，按 `O` 只显示当前手已发出的底牌。Public 始终遵循公开视角。回放 Inspector 默认查看当前位置的决策，History 可查看截至此处存档的尝试和取消记录。
+
 ### 本地比赛记录
 
 在 Settings 的 General 将 Recording 设为 Off、Public 或 Full，按 `F2` 保存。切换到 Full 时需按 `F` 确认，配置文件也可显式设置 `game.recording`。比赛使用开赛时的设置。牌桌显示 `REC Public`、`REC Full`、`REC Off` 或 `REC Error`，保存成功后在比赛结果区显示目录。
@@ -58,17 +76,19 @@ bun run start
 
 默认目录为 `~/.aceace/matches/<match-uuid>/`。用 `ACEACE_MATCHES_DIR` 可指定其他位置。目录下的 `metadata.json` 保存版本、开赛配置、结果及完整性状态，`events.jsonl` 按全局序号追加游戏和决策事件。Public 省略私有决策事件，序号允许有间隔。终局类型有筹码归零、手数上限领先、手数上限平局、主动中止和异常中断。
 
-Public 在比赛中异步分批写入。Full 在结束或正常退出时才将私有内容写入磁盘。最终写入会同步日志并原子替换元数据。进程被强制终止时，Public 可能损失未完成的批次或未同步的尾部，Full 可能没有产生任何文件。写入失败会停止该场的录制，牌局可以继续。`readMatch` 会校验格式、比赛身份、序号及终局，对损坏的 JSONL 返回截至最后一条有效记录的前缀，并报告中断。以下命令只打印状态和事件数。
+Public 在比赛中异步分批写入。Full 在结束或正常退出时才将私有内容写入磁盘。最终写入会同步日志并原子替换元数据。进程被强制终止时，Public 可能损失未完成的批次或未同步的尾部，Full 可能没有产生任何文件。写入失败会停止该场的录制，牌局可以继续。`readMatch` 校验字段白名单、比赛身份、事件顺序、座位、牌面、筹码转移和结算，以及 Full 的请求与策略版本关联。遇到坏事件时保留此前的有效前缀。相同 Schema 版本的旧记录缺少可选字段时按未知处理。校验使用记录中的事实和牌型值，无法认证文件来源。以下命令只打印状态和事件数。
 
 ```sh
 bun -e 'import { readMatch } from "./src/game/match-reader"; const m = await readMatch(process.argv[1]); console.log(m.status, m.records.length, m.issues)' -- "$HOME/.aceace/matches/<match-uuid>"
 ```
 
-Inspector 从内存读取实际请求和响应，Off、Public 或写入失败时仍可查看。Full 的 `decision-sent` 保存 AceAce 通过 HTTP 适配器实际发送的应用层内容，`strategy-updated` 保存该座位追加的策略版本。请求的 `input` 包含该座位的策略、观察及已启用的记忆。根据相同的 `requestId` 可关联请求开始、发送、结束及提交的动作。记录仅覆盖 AceAce 实际传给适配器的内容。
+实时 Inspector 从内存读取请求和响应，Off、Public 或写入失败时仍可查看。Full 的 `decision-sent` 表示 AceAce 已构建应用层请求并尝试发送，供应商是否已收到仍未知。收到的模型响应随 `decision-finished` 保存，提交事实以关联的 `action-taken` 为准。`strategy-updated` 保存该座位追加的策略版本。请求的 `input` 包含该座位的策略、观察及已启用的记忆。
 
 可在外部玩家档案开启 Decision rationale，或设置 `decisionRationale: true`。模型可随动作附上不超过 320 字符的理由。HTTP 适配器会分别保留兼容服务显式返回的推理摘要与公开接口中的 reasoning 信息。缺失的字段省略。解释只供复盘，录制前清理控制字符、脱敏并限制长度。DeepSeek 的接口通过 `reasoning_content` 暴露相关文本。 [DeepSeek Chat Completions 文档](https://api-docs.deepseek.com/api/create-chat-completion/)
 
 Full 文件可能包含私有底牌、策略及模型输出。采用私有文件权限，并对已知认证值做脱敏。认证 Header、凭据存储及原始 HTTP 错误体不进入记录。若要分享，优先使用 Public 文件，并检查你填写的玩家名称等公开内容。
+
+macOS 上用默认记忆、每手八次 Mock 决策测得，20、200 和 1,000 手对局的存活 JavaScript 堆分别增加约 1.4、13.5 和 59.1 MiB。测量在强制垃圾回收后读取 Bun JSC 堆大小，模型与牌局流程会影响内存占用。当前比赛保留完整 Trace。
 
 ### Codex CLI（实验性）
 

@@ -67,6 +67,7 @@ async function readDecision(stream: ReadableStream<Uint8Array<ArrayBuffer>>, sig
   let partial = ""
   let output: unknown
   let reasoningSummary: string | undefined
+  let reasoningSummaryTruncated = false
   try {
     for (;;) {
       signal.throwIfAborted()
@@ -85,7 +86,10 @@ async function readDecision(stream: ReadableStream<Uint8Array<ArrayBuffer>>, sig
         onEvent()
         if (event?.type === "item.completed" && event.item?.type === "agent_message") output = event.item.text
         if (trace && event.type === "item.completed" && event.item?.type === "reasoning" && typeof event.item.text === "string") {
-          reasoningSummary = event.item.text
+          const chunk = (reasoningSummary ? "\n\n" : "") + event.item.text
+          const remaining = 2048 - (reasoningSummary?.length ?? 0)
+          reasoningSummary = (reasoningSummary ?? "") + chunk.slice(0, remaining)
+          reasoningSummaryTruncated ||= chunk.length > remaining
         }
         if (event?.type === "turn.failed") throw new AgentError("provider-error")
         if (event?.type !== "turn.completed") continue
@@ -95,7 +99,7 @@ async function readDecision(stream: ReadableStream<Uint8Array<ArrayBuffer>>, sig
           reasoningTokens: event.usage?.reasoning_output_tokens, totalTokens: event.usage?.total_tokens,
         })
         const parsed = parseDecisionOutput(output, true, explain)
-        trace?.received({ parse: parsed ? "parsed" : "invalid", rationale: parsed?.rationale, reasoningSummary,
+        trace?.received({ parse: parsed ? "parsed" : "invalid", rationale: parsed?.rationale, reasoningSummary, reasoningSummaryTruncated,
           text: typeof output === "string" ? output : undefined })
         if (!parsed) throw new AgentError("parse-error", usage)
         const { action } = parsed

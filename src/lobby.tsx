@@ -9,7 +9,7 @@ import { colors } from "./table-theme"
 
 const menu = [
   { id: "human", label: "Play" }, { id: "spectator", label: "Watch" },
-  { id: "settings", label: "Settings" }, { id: "quit", label: "Quit" },
+  { id: "history", label: "History" }, { id: "settings", label: "Settings" }, { id: "quit", label: "Quit" },
 ] as const
 
 export interface LobbyDraft {
@@ -29,6 +29,7 @@ export function Lobby(props: {
   speed: AnimationSpeed
   cycleSpeed: () => void
   openSettings: () => void
+  openHistory: () => void
   start: (selection: MatchSelection) => string | undefined
 }) {
   const renderer = useRenderer()
@@ -92,6 +93,7 @@ export function Lobby(props: {
     key.preventDefault()
     const mode = page()
     if (mode === "settings") return props.openSettings()
+    if (mode === "history") return props.openHistory()
     if (mode === "quit") { renderer.destroy(); return }
     const input = limit().trim()
     const maxHands = input ? Number(input) : null
@@ -117,7 +119,7 @@ export function Lobby(props: {
             <For each={menu}>
               {item => <text fg={page() === item.id ? colors.blackSuit : colors.muted}
                 bg={page() === item.id ? (focus() === "menu" ? colors.gold : colors.face) : colors.panel}
-                attributes={TextAttributes.BOLD}>{` ${item.label} `}</text>}
+                attributes={TextAttributes.BOLD}>{dimensions().width < 54 ? item.label : ` ${item.label} `}</text>}
             </For>
           </box>
           <box marginTop={1}>

@@ -237,3 +237,52 @@ test("a Codex seat can inspect CLI-provided fields while requested Full stays Pu
     } finally { stop(); game.exit(); await game.flushRecording() }
   })
 })
+
+test("strategy text is sent verbatim, display is redacted, known credentials are refused, and restore keeps the original", async () => {
+  await withTemp(async directory => {
+    const inputs: Input[] = []
+    const initial = "  Use the Bearer Momentum tactic.\nThen check the bet.  "
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(incoming) {
+      const body = await incoming.json() as RequestBody
+      inputs.push(JSON.parse(body.messages[1].content))
+      return reply(inputs.at(-1)!.observation.history.length ? undefined : '{"action":"call"}')
+    } })
+    const model = { id: "fixture", name: "Fixture", model: "fixture-model", provider: "openai-compatible" as const,
+      baseUrl: server.url.href, timeoutMs: 2000 }
+    const config: GameConfig = { ...defaultConfig, models: [model],
+      players: [{ id: "shared", name: "Shared", modelId: model.id, strategyPrompt: initial, decisionRationale: true }] }
+    const selection = { mode: "spectator", firstPlayer: "shared", secondPlayer: "shared", maxHands: 2 } as const
+    const setup = captureMatchSetup(config, selection)
+    const seats = createMatchSeats(setup)
+    const create = (players = seats) => new GameController({ seats: players, maxHands: 2, createEngine: makeEngine, traceSecrets: ["bet", secret],
+      recording: { mode: "full", directory, seats: time => recordingSeats(setup, players, time) } })
+    const game = create()
+    const stop = acknowledge(game)
+    try {
+      const invalidSetup = captureMatchSetup({ ...config, players: [{ ...config.players[0], strategyPrompt: `The credential is ${secret}.` }] }, selection)
+      expect(() => create(createMatchSeats(invalidSetup)).startMatch()).toThrow("Remove the authentication credential")
+      expect(inputs).toEqual([])
+      game.setViewportAvailable(false)
+      expect(game.startMatch()).toBe(true)
+      game.setViewportAvailable(true)
+      expect(game.inspectStrategies("one")[0]).toMatchObject({ redacted: true, prompt: "  Use the Bearer [redacted] tactic.\nThen check the bet.  " })
+      expect(() => game.updateStrategy("one", `Paste ${secret}`)).toThrow("Remove the authentication credential")
+      expect(() => game.updateStrategy("one", "api key: bet")).toThrow("Remove the authentication credential")
+      expect(game.inspectStrategies("one")).toHaveLength(1)
+      expect(game.updateStrategy("one", "Use a value bet, then check.")?.version).toBe(2)
+      expect(game.restoreStrategy("one", 1)).toMatchObject({ version: 3, redacted: true })
+      expect(game.step()).toBe(true)
+      await until(() => game.inspectDecision(1)?.finished, "strategy request")
+      expect(inputs[0].strategyPrompt).toBe(initial)
+      expect(game.inspectDecision(1)?.sent).toMatchObject({ redacted: true, request: { promptVersion: 3 } })
+      expect(JSON.parse(game.inspectDecision(1)!.sent!.request.input).strategyPrompt).toContain("Bearer [redacted]")
+      game.exit()
+      await game.flushRecording()
+      const stored = await readMatch(game.getState().recording!.path!)
+      expect(stored.complete).toBe(true)
+      expect(stored.metadata.config.seats[0].strategy?.redacted).toBe(true)
+      expect(stored.records.filter(record => record.type === "strategy-updated").map(record => record.redacted)).toEqual([undefined, true])
+      expect(JSON.stringify(stored)).not.toContain("Bearer Momentum")
+    } finally { stop(); game.exit(); await game.flushRecording(); server.stop(true) }
+  })
+})

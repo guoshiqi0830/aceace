@@ -71,6 +71,7 @@ export class MatchRecorder {
         mode: started.seats.some(seat => seat.type === "human") ? "human" : "spectator",
         seats: (mode === "full" ? seats : seats.map(publicSeat)).map(seat => ({
           ...this.redactor.clean(seat), seatId: seat.seatId, type: seat.type, provider: seat.provider,
+          ...(seat.strategy ? { strategy: this.redactor.strategy(seat.strategy) } : {}),
         })),
         startingStacks: started.startingStacks, blinds: started.blinds, maxHands: started.maxHands,
       },

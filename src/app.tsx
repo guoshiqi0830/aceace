@@ -6,6 +6,7 @@ import { CredentialStore } from "./game/credentials"
 import { captureMatchSetup, createMatchSeats, recordingSeats, type MatchSelection } from "./game/match-setup"
 import { HoldemEngine } from "./holdem/engine"
 import { Lobby, type LobbyDraft } from "./lobby"
+import { MatchLibrary } from "./match-library"
 import { Settings } from "./settings"
 import { PokerTable } from "./table"
 import { nextAnimationSpeed, type AnimationSpeed } from "./table-animation"
@@ -15,6 +16,7 @@ export function App(props: { initialConfig: LoadedConfig; onMatch?: (controller:
   const [loaded, setLoaded] = createSignal(props.initialConfig)
   const [playing, setPlaying] = createSignal<{ controller: GameController; effects: EffectsConfig } | null>(null)
   const [settings, setSettings] = createSignal(false)
+  const [history, setHistory] = createSignal(false)
   const [lobby, setLobby] = createSignal<LobbyDraft>({
     menu: "human", first: localProfile.id, second: localProfile.id, humanLimit: "", spectatorLimit: "20",
   })
@@ -53,8 +55,12 @@ export function App(props: { initialConfig: LoadedConfig; onMatch?: (controller:
   return (
     <Show when={playing()} keyed fallback={
       <Show when={settings()} fallback={
-        <Lobby config={loaded()} draft={lobby()} update={patch => setLobby(state => ({ ...state, ...patch }))}
-          start={start} openSettings={() => setSettings(true)} speed={speed()} cycleSpeed={cycleSpeed} />
+        <Show when={history()} fallback={
+          <Lobby config={loaded()} draft={lobby()} update={patch => setLobby(state => ({ ...state, ...patch }))}
+            start={start} openSettings={() => setSettings(true)} openHistory={() => setHistory(true)} speed={speed()} cycleSpeed={cycleSpeed} />
+        }>
+          <MatchLibrary speed={speed()} effects={loaded().data.game.effects} cycleSpeed={cycleSpeed} onBack={() => setHistory(false)} />
+        </Show>
       }>
         <Settings saved={loaded()} credentials={credentials} onUpdate={applyConfig} reload={loadConfig} onBack={() => setSettings(false)} />
       </Show>

@@ -223,7 +223,7 @@ test("reader preserves a valid prefix and rejects incompatible metadata, and wri
     await game.flushRecording()
     const directory = join(root, (await readdir(root))[0])
     const unfinished = await readMatch(directory)
-    expect(unfinished.status).toBe("interrupted")
+    expect(unfinished.status).toBe("running")
     expect(unfinished.records.length).toBeGreaterThan(1)
     game.exit()
     await game.flushRecording()

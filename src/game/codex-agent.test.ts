@@ -122,7 +122,7 @@ test("rejects malformed Codex output and kills a cancelled process", async () =>
 })
 
 test("the Codex trace separates the opt-in rationale from the CLI's documented reasoning summary", async () => {
-  const received: unknown[] = []
+  const received: import("./trace").ProviderReply[] = []
   for (const reason of ["A short decision explanation.", null]) {
     await withFakeCli(async binary => {
       const agent = new CodexAgent({ model: "fixture", decisionRationale: true }, binary)
@@ -134,12 +134,16 @@ test("the Codex trace separates the opt-in rationale from the CLI's documented r
       if (!schema.required.includes("reason") || !schema.properties.reason.type.includes("null")) process.exit(3)
       if (!prompt.split("\\n\\n")[0].includes("reason field")) process.exit(4)
       emit({type:"item.completed", item:{type:"reasoning",text:"summary supplied by the CLI"}})
+      emit({type:"item.completed", item:{type:"reasoning",text:${reason ? '"another summary"' : '"x".repeat(4000)'}}})
       answer({ action:"call", to:null, reason:${JSON.stringify(reason)} })
       emit({type:"turn.completed"})
     `)
   }
-  expect(received[0]).toMatchObject({ parse: "parsed", rationale: "A short decision explanation.", reasoningSummary: "summary supplied by the CLI" })
-  expect(received[1]).toMatchObject({ parse: "parsed", rationale: undefined })
+  expect(received[0]).toMatchObject({ parse: "parsed", rationale: "A short decision explanation.",
+    reasoningSummary: "summary supplied by the CLI\n\nanother summary", reasoningSummaryTruncated: false })
+  expect(received[1]).toMatchObject({ parse: "parsed", rationale: undefined, reasoningSummaryTruncated: true })
+  expect(received[1].reasoningSummary).toHaveLength(2048)
+  expect(received[1].reasoningSummary?.startsWith("summary supplied by the CLI\n\nx")).toBe(true)
 })
 
 test("Codex sends the same separate memory and current observation as the HTTP prompt", async () => {

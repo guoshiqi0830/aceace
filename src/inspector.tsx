@@ -4,6 +4,7 @@ import { createEffect, createMemo, createSignal, For, Match, Show, Switch, type 
 import type { GameController, SeatLabel } from "./game/controller"
 import type { DecisionAttempt } from "./game/match-history"
 import type { SeatMemory } from "./game/memory"
+import { object } from "./game/model-config"
 import { terminalText, type RecordedText } from "./game/trace"
 import type { PlayerObservation } from "./game/views"
 import type { Action } from "./holdem/engine"
@@ -80,10 +81,22 @@ function Analysis(props: { decision: DecisionAttempt }) {
 function decodeInput(input: string) {
   try {
     const value = JSON.parse(input)
-    if (!value || typeof value !== "object") return
+    if (!object(value)) return
     const observation = (value.observation ?? value) as PlayerObservation
     if (!Array.isArray(observation.holeCards) || !Array.isArray(observation.board) || !Array.isArray(observation.players)
-      || !Array.isArray(observation.legalActions) || !Array.isArray(observation.history)) return
+      || !Array.isArray(observation.legalActions) || !Array.isArray(observation.history)
+      || ![...observation.holeCards, ...observation.board].every(card => typeof card === "string")
+      || !observation.players.every(player => object(player) && typeof player.seatId === "string" && typeof player.stack === "number"
+        && typeof player.contribution === "number" && typeof player.streetContribution === "number")
+      || !observation.legalActions.every(move => object(move) && typeof move.type === "string" && move.type.length > 0
+        && (!("minTo" in move) || typeof move.minTo === "number" && typeof move.maxTo === "number")
+        && (!("amount" in move) || typeof move.amount === "number"))
+      || !observation.history.every(move => object(move) && typeof move.street === "string" && move.street.length > 0
+        && typeof move.seatId === "string" && typeof move.amount === "number" && typeof move.stack === "number"
+        && object(move.action) && typeof move.action.type === "string" && move.action.type.length > 0
+        && (!("to" in move.action) || typeof move.action.to === "number"))
+      || typeof observation.pot !== "number" || typeof observation.toCall !== "number" || typeof observation.dealerSeat !== "string"
+      || !object(observation.blinds) || typeof observation.blinds.small !== "number" || typeof observation.blinds.big !== "number") return
     const memory = value.observation ? value.memory as SeatMemory | undefined : undefined
     return { observation, memory, strategy: typeof value.strategyPrompt === "string" ? value.strategyPrompt : undefined }
   } catch { return }
@@ -124,20 +137,26 @@ function Context(props: { decision: DecisionAttempt; raw: boolean }) {
   </Show>
 }
 
-export function Inspector(props: { controller: GameController; seats: readonly SeatLabel[]; onClose: () => void }) {
+type InspectorSource = Pick<GameController, "inspectionHistory" | "inspectDecision" | "inspectStrategies">
+type StrategyEditing = Pick<GameController, "canEditStrategy" | "updateStrategy" | "restoreStrategy">
+
+export function Inspector(props: {
+  source: InspectorSource; editor?: StrategyEditing; seats: readonly SeatLabel[]; onClose: () => void
+  status: string; requestId?: number; replayPosition?: string; publicRecord?: boolean
+}) {
   const renderer = useRenderer()
   const dimensions = useTerminalDimensions()
-  const matchStatus = props.controller.getState().endReason ? "Match ended" : "Paused"
-  const attempts = props.controller.inspectionHistory()
-  const latest = attempts.findLast(item => item.status !== "cancelled" && item.status !== "pending") ?? attempts.at(-1)
+  const attempts = props.source.inspectionHistory()
+  const latest = attempts.find(item => item.requestId === props.requestId)
+    ?? attempts.findLast(item => item.status !== "cancelled" && item.status !== "pending") ?? attempts.at(-1)
   const [seatId, setSeat] = createSignal(latest?.seatId ?? props.seats[0].seatId)
   const seat = () => props.seats.find(item => item.seatId === seatId())!
   const [selection, select] = createSignal(latest?.requestId)
   const [tab, setTab] = createSignal<Tab>("Analysis")
   const [raw, setRaw] = createSignal(false)
-  const [versions, setVersions] = createSignal(props.controller.inspectStrategies(seatId()))
+  const [versions, setVersions] = createSignal(props.source.inspectStrategies(seatId()))
   const [version, setVersion] = createSignal(versions().at(-1)?.version)
-  const [draft, setDraft] = createSignal<{ seatId: string; prompt: string }>()
+  const [draft, setDraft] = createSignal<{ seatId: string; prompt: string; replace: boolean }>()
   const [restore, setRestore] = createSignal<number>()
   const [notice, setNotice] = createSignal("")
   let scroll: ScrollBoxRenderable | undefined
@@ -148,10 +167,10 @@ export function Inspector(props: { controller: GameController; seats: readonly S
   const history = createMemo(() => attempts.filter(entry => entry.seatId === seatId()))
   const current = createMemo(() => {
     const id = selection()
-    return id === undefined ? undefined : props.controller.inspectDecision(id)
+    return id === undefined ? undefined : props.source.inspectDecision(id)
   })
   const focusedVersion = () => versions().find(entry => entry.version === version())
-  const canEdit = () => props.controller.canEditStrategy(seatId())
+  const canEdit = () => !!props.editor?.canEditStrategy(seatId())
   const canRestore = () => canEdit() && version() !== undefined && version() !== versions().at(-1)?.version
   const page = () => Math.max(1, dimensions().height - (short() ? 8 : 11))
   const start = () => {
@@ -171,13 +190,13 @@ export function Inspector(props: { controller: GameController; seats: readonly S
     const last = rows.findLast(item => item.status !== "cancelled" && item.status !== "pending") ?? rows.at(-1)
     setSeat(next.seatId)
     select(last?.requestId)
-    const list = props.controller.inspectStrategies(next.seatId)
+    const list = props.source.inspectStrategies(next.seatId)
     setVersions(list)
     setVersion(list.at(-1)?.version)
   }
 
   function refreshVersions(applied?: number) {
-    setVersions(props.controller.inspectStrategies(seatId()))
+    setVersions(props.source.inspectStrategies(seatId()))
     setVersion(applied ?? versions().at(-1)?.version)
   }
 
@@ -187,10 +206,14 @@ export function Inspector(props: { controller: GameController; seats: readonly S
       if (key.name === "escape" || key.name === "f2" || key.name === "tab") {
         key.preventDefault()
         if (key.repeated) return
-        if (key.name === "escape") { setDraft(undefined); textarea = undefined }
+        if (key.name === "escape") { setDraft(undefined); textarea = undefined; setNotice("") }
         if (key.name === "f2") {
-          const updated = props.controller.updateStrategy(edit.seatId, textarea?.plainText ?? edit.prompt)
-          if (updated) { setDraft(undefined); textarea = undefined; refreshVersions(updated.version) }
+          const prompt = textarea?.plainText ?? edit.prompt
+          if (edit.replace && !prompt) { setNotice("Enter a replacement strategy before applying."); return }
+          try {
+            const updated = props.editor?.updateStrategy(edit.seatId, prompt)
+            if (updated) { setDraft(undefined); textarea = undefined; refreshVersions(updated.version) }
+          } catch (error) { setNotice(error instanceof Error ? error.message : "Could not apply the strategy.") }
         }
       }
       return
@@ -201,8 +224,10 @@ export function Inspector(props: { controller: GameController; seats: readonly S
       if (key.repeated) return
       if (key.name === "escape") setRestore(undefined)
       if (key.name === "return") {
-        const updated = props.controller.restoreStrategy(seatId(), restore()!)
-        if (updated) refreshVersions(updated.version)
+        try {
+          const updated = props.editor?.restoreStrategy(seatId(), restore()!)
+          if (updated) refreshVersions(updated.version)
+        } catch (error) { setNotice(error instanceof Error ? error.message : "Could not restore the strategy.") }
         setRestore(undefined)
       }
       return
@@ -234,8 +259,8 @@ export function Inspector(props: { controller: GameController; seats: readonly S
       const index = list.findIndex(entry => entry.version === version())
       setVersion(list[Math.max(0, Math.min(list.length - 1, index + (key.name === "[" ? -1 : 1)))]?.version)
     } else if (tab() === "Prompt" && key.name === "e" && canEdit()) {
-      const prompt = versions().at(-1)?.prompt
-      if (prompt !== undefined) setDraft({ seatId: seatId(), prompt })
+      const current = versions().at(-1)
+      if (current) setDraft({ seatId: seatId(), prompt: current.redacted ? "" : current.prompt, replace: current.redacted === true })
     } else if (tab() === "Prompt" && key.name === "r" && canRestore()) setRestore(version())
     else if (key.name === "c") {
       const request = current()?.sent?.request
@@ -248,11 +273,11 @@ export function Inspector(props: { controller: GameController; seats: readonly S
   return <box width="100%" height="100%" paddingX={tight() ? 0 : 2} paddingY={short() ? 0 : 1} backgroundColor={colors.background}>
     <box flexGrow={1} minHeight={0} paddingX={1} border borderStyle="rounded" borderColor={colors.border} backgroundColor={colors.panel}>
       <box flexDirection="row" justifyContent="space-between" gap={1} height={1} flexShrink={0}>
-        <text fg={colors.gold} attributes={TextAttributes.BOLD}>♠ AI Inspector</text>
-        <text fg={colors.muted} wrapMode="none" truncate>{`${terminalText(seat().name)} · ${matchStatus}`}</text>
+        <text fg={colors.gold} attributes={TextAttributes.BOLD} flexShrink={0}>♠ AI Inspector</text>
+        <text fg={colors.muted} flexShrink={1} minWidth={0} wrapMode="none" truncate>{`${terminalText(seat().name)} · ${props.status}`}</text>
       </box>
       <text height={1} flexShrink={0} fg={colors.muted} wrapMode="none" truncate>
-        {tight() ? "Observer view · Private AI data" : "Observer view · Private decisions and hole cards visible to you"}
+        {props.replayPosition ?? (tight() ? "Observer view · Private AI data" : "Observer view · Private decisions and hole cards visible to you")}
       </text>
       <box flexDirection="row" gap={1} height={1} flexShrink={0}>
         <For each={tabs}>{name => <text fg={name === tab() ? colors.blackSuit : colors.muted}
@@ -263,6 +288,7 @@ export function Inspector(props: { controller: GameController; seats: readonly S
           {`Hand ${attempt().started.handId} · ${title(attempt().started.street)} · #${attempt().started.requestId} · Turn ${attempt().started.actionVersion}`}
         </text>}
       </Show>
+      <Show when={!props.publicRecord} fallback={<box flexGrow={1}><Content text="Public recording · Private AI requests and strategies are unavailable." muted /></box>}>
       <Show when={draft()} keyed fallback={
         <Show when={restore() === undefined} fallback={<box flexGrow={1} minHeight={0}>
           <Content text={`Restore v${restore()} as a new version for ${seat().name}?`} />
@@ -282,12 +308,12 @@ export function Inspector(props: { controller: GameController; seats: readonly S
             <scrollbox ref={node => { scroll = node }} flexGrow={1} minHeight={0} scrollY scrollX={false}>
               <Switch>
                 <Match when={tab() === "Prompt"}>
-                  <Show when={focusedVersion()} fallback={<Content text="This seat uses the fixed Local Bot strategy." muted />}>
+                  <Show when={focusedVersion()} fallback={<Content text={props.editor ? "This seat uses the fixed Local Bot strategy." : "No strategy version was saved for this seat."} muted />}>
                     {entry => <>
                       <Section label={`Current v${versions().at(-1)?.version} · Selected decision v${current()?.sent?.request.promptVersion ?? current()?.started.promptVersion ?? "—"}`}>
                         <Content text={`Viewing v${entry().version} of ${versions().length} · ${new Date(entry().createdAt).toLocaleString()}`} />
                       </Section>
-                      <Section label={`Strategy v${entry().version}`}><Content text={entry().prompt || "Default strategy"} /></Section>
+                      <Section label={`Strategy v${entry().version}${entry().redacted ? " · Redacted copy" : ""}`}><Content text={entry().prompt || "Default strategy"} /></Section>
                     </>}
                   </Show>
                 </Match>
@@ -302,10 +328,15 @@ export function Inspector(props: { controller: GameController; seats: readonly S
           </Show>
         </Show>
       }>
-        {edit => <textarea ref={node => { textarea = node }} focused initialValue={edit.prompt} flexGrow={1} minHeight={1}
+        {edit => <>
+          <Show when={edit.replace}><Content text="Current copy is redacted. Enter a complete replacement strategy." muted /></Show>
+          <textarea ref={node => { textarea = node }} focused initialValue={edit.prompt} flexGrow={1} minHeight={1}
           backgroundColor={colors.empty} focusedBackgroundColor={colors.empty} textColor={colors.ink} focusedTextColor={colors.ink}
-          wrapMode="word" keyBindings={[{ name: "return", action: "newline" }]} />}
+          wrapMode="word" keyBindings={[{ name: "return", action: "newline" }]} />
+        </>}
       </Show>
+      </Show>
+      <Show when={notice() && draft()}><Content text={notice()} /></Show>
       <text height={1} flexShrink={0} fg={colors.gold} wrapMode="none" truncate>
         {restore() !== undefined ? "Enter Apply · Esc Cancel" : draft() ? "F2 Apply · Esc Discard draft"
           : notice() || (tab() === "Context" && current()?.sent ? `↑↓/Pg Scroll · V ${raw() ? "Structured" : "Raw"} · C Copy`
@@ -313,7 +344,7 @@ export function Inspector(props: { controller: GameController; seats: readonly S
             : tab() === "Prompt" && focusedVersion() ? `${versions().length > 1 ? "[ ] Versions · " : ""}${canEdit() ? "E Edit · " : ""}${canRestore() ? "R Restore · " : ""}C Copy` : "↑↓/Pg Scroll")}
       </text>
       <Show when={!draft() && restore() === undefined}>
-        <text height={1} flexShrink={0} fg={colors.muted} wrapMode="none" truncate>Tab Sections · ←→ Seat · Esc Back</text>
+        <text height={1} flexShrink={0} fg={colors.muted} wrapMode="none" truncate>{tight() ? "Tab Tabs · ←→ Seat · Esc Back" : "Tab Sections · ←→ Seat · Esc Back"}</text>
       </Show>
     </box>
   </box>

@@ -24,6 +24,7 @@ export type AgentDecision = Action & { readonly usage?: TokenUsage }
 
 export interface PlayerAgent {
   readonly modelInfo?: Pick<SentDecision, "provider" | "model"> & { readonly strategyPrompt?: string }
+  validateStrategy?(prompt: string): void
   decide(observation: PlayerObservation, signal: AbortSignal, trace?: DecisionTraceSink, strategy?: StrategyVersion): Promise<AgentDecision>
 }
 

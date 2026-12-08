@@ -112,7 +112,7 @@ function parsePlayers(entries: unknown, models: readonly ModelConnection[], issu
       try {
         const memory = parseMemorySettings(entry.memory)
         ids.add(entry.id)
-        players.push({ id: entry.id, name: entry.name.trim(), modelId: entry.modelId, strategyPrompt: entry.strategyPrompt?.trim() || undefined,
+        players.push({ id: entry.id, name: entry.name.trim(), modelId: entry.modelId, strategyPrompt: entry.strategyPrompt || undefined,
           ...(memory ? { memory } : {}), ...(entry.decisionRationale ? { decisionRationale: true } : {}),
         })
       } catch (error) {

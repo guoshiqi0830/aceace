@@ -24,7 +24,7 @@ export interface RecordedSeat {
   readonly timeoutMs?: number
   readonly memory?: MemorySettings
   readonly decisionRationale?: boolean
-  readonly strategy?: { readonly version: 1; readonly prompt: string; readonly createdAt: number }
+  readonly strategy?: { readonly version: 1; readonly prompt: string; readonly createdAt: number; readonly redacted?: boolean }
 }
 
 export interface MatchMetadata {
