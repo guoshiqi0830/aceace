@@ -143,3 +143,11 @@ AI 对战模式 SHALL 支持自动播放、暂停、继续和暂停时单步推�
 #### Scenario: 禁用记录
 - **WHEN** 用户选择 Off 开赛
 - **THEN** 系统不会创建比赛文件，内存历史和座位记忆继续可用
+
+### Requirement: 观战时检查 AI 的实际决策
+Watch 牌桌 SHALL 提供 Inspector，可查看座位的历史请求、对应上下文、决策状态和可用解释，并浏览策略版本。Play 牌桌 SHALL 隔离对手的私有决策信息。
+
+#### Scenario: 打开或关闭 Inspector
+- **WHEN** 观战者打开 Inspector
+- **THEN** 系统暂停观战并取消待处理的模型请求，保留已提交的牌局状态
+- **AND** 关闭 Inspector 后保持暂停，用户可选择继续或单步

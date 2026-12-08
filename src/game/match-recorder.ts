@@ -56,13 +56,14 @@ export class MatchRecorder {
   constructor(
     started: Extract<MatchRecord, { type: "match-started" }>, options: RecordingOptions,
     readonly onStatus: (info: RecordingStatus) => void = () => {},
+    redactor = new RecordRedactor(options.secrets),
   ) {
     const seats: readonly RecordedSeat[] = options.seats?.(started.at) ?? started.seats
     const mode = safeRecordingMode(options.mode, seats)
     if (mode === "off") throw new Error("Recording is disabled")
     this.mode = mode
     this.directory = join(options.directory ?? recordingsDirectory(), started.matchId)
-    this.redactor = new RecordRedactor(options.secrets)
+    this.redactor = redactor
     this.#info = { mode, status: "recording" }
     this.#metadata = {
       schemaVersion: 1, matchId: started.matchId, recordingMode: mode, gameVersion: options.gameVersion,

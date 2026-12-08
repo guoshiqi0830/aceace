@@ -9,7 +9,7 @@ import { publicRecord, publicSeat } from "./record-projection"
 const types = new Set([
   "match-started", "hand-started", "blind-posted", "hole-cards-dealt", "hole-cards-revealed",
   "acting-seat-changed", "action-taken", "board-revealed", "uncalled-returned", "hand-settled",
-  "match-ended", "match-abandoned", "match-interrupted", "decision-requested", "decision-sent", "decision-finished",
+  "match-ended", "match-abandoned", "match-interrupted", "decision-requested", "decision-sent", "decision-finished", "strategy-updated",
 ])
 
 function integer(value: unknown): value is number {
@@ -64,6 +64,9 @@ function eventShape(event: Record<string, unknown>) {
     case "decision-requested":
     case "decision-finished":
       return integer(event.requestId)
+    case "strategy-updated":
+      return typeof event.seatId === "string" && typeof event.prompt === "string" && integer(event.createdAt)
+        && integer(event.previousVersion) && event.version === event.previousVersion + 1
     case "action-taken":
       return object(event.action) && ["human", "agent", "fallback"].includes(String(event.source))
     case "match-ended":

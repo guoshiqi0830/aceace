@@ -5,7 +5,7 @@ import { AgentError, readTokenUsage, type PlayerAgent } from "./agent"
 import { buildPokerPrompt, parseDecisionOutput } from "./model-action"
 import type { CodexModelConfig } from "./model-config"
 import type { PlayerObservation } from "./views"
-import type { DecisionTraceSink } from "./trace"
+import type { DecisionTraceSink, StrategyVersion } from "./trace"
 
 const actionSchema = {
   type: "object",
@@ -66,6 +66,7 @@ async function readDecision(stream: ReadableStream<Uint8Array<ArrayBuffer>>, sig
   signal.addEventListener("abort", cancelled, { once: true })
   let partial = ""
   let output: unknown
+  let reasoningSummary: string | undefined
   try {
     for (;;) {
       signal.throwIfAborted()
@@ -83,6 +84,9 @@ async function readDecision(stream: ReadableStream<Uint8Array<ArrayBuffer>>, sig
         if (typeof event?.type !== "string") continue
         onEvent()
         if (event?.type === "item.completed" && event.item?.type === "agent_message") output = event.item.text
+        if (trace && event.type === "item.completed" && event.item?.type === "reasoning" && typeof event.item.text === "string") {
+          reasoningSummary = event.item.text
+        }
         if (event?.type === "turn.failed") throw new AgentError("provider-error")
         if (event?.type !== "turn.completed") continue
 
@@ -91,7 +95,7 @@ async function readDecision(stream: ReadableStream<Uint8Array<ArrayBuffer>>, sig
           reasoningTokens: event.usage?.reasoning_output_tokens, totalTokens: event.usage?.total_tokens,
         })
         const parsed = parseDecisionOutput(output, true, explain)
-        trace?.received({ parse: parsed ? "parsed" : "invalid", rationale: parsed?.rationale,
+        trace?.received({ parse: parsed ? "parsed" : "invalid", rationale: parsed?.rationale, reasoningSummary,
           text: typeof output === "string" ? output : undefined })
         if (!parsed) throw new AgentError("parse-error", usage)
         const { action } = parsed
@@ -117,7 +121,11 @@ export class CodexAgent implements PlayerAgent {
     this.binary = binary
   }
 
-  async decide(observation: PlayerObservation, signal: AbortSignal, trace?: DecisionTraceSink) {
+  get modelInfo() {
+    return { provider: "codex" as const, model: this.config.model, strategyPrompt: this.config.strategyPrompt }
+  }
+
+  async decide(observation: PlayerObservation, signal: AbortSignal, trace?: DecisionTraceSink, strategy?: StrategyVersion) {
     signal.throwIfAborted()
     if (process.env.ACEACE_DISABLE_CODEX === "1") throw new AgentError("provider-error", undefined, "cli-disabled")
     const started = performance.now()
@@ -135,7 +143,7 @@ export class CodexAgent implements PlayerAgent {
       await writeFile(schema, JSON.stringify(responseSchema))
       signal.throwIfAborted()
 
-      const prompt = buildPokerPrompt(observation, this.config.strategyPrompt, true, explain)
+      const prompt = buildPokerPrompt(observation, strategy?.prompt ?? this.config.strategyPrompt, true, explain)
       const effort = this.config.requestOptions?.reasoning_effort ?? "low"
       const spawned = performance.now()
       const process = Bun.spawn([

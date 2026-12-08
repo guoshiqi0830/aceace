@@ -27,15 +27,34 @@ bun run start
 
 外部玩家档案默认回看最近 5 手，跨手记忆 JSON 的默认上限为 8,000 字符，使用序列化字符串长度。可在 Settings 的 Players 编辑 Memory、Recent hands 和 Opponent stats。把 `memory.enabled` 设为 `false` 会继续使用原有请求格式；把 `memory.recentHands` 设为 `0` 可只保留进度和启用的公开统计。`memory.maxHistoryChars` 可在 JSON 中设为 128–50,000。开赛锁定每个座位的设置，下一场重新积累历史。牌桌的 `Mem N` 表示最近一次决策带了 N 手历史，`Mem off` 表示该座位已关闭记忆。
 
+首手沿用原有请求格式。之后记忆可包含已结算手牌的己方底牌、公开行动、公共牌、摊牌和结果。先用明确的字段生成结构化摘要，再从最早的手牌开始省略。当前观察、合法动作和完整的本手行动历史独立于这个预算。
+
+公开统计覆盖所有已结算手牌。VPIP 和 PFR 分母为已结算手数，分别按至少主动投入一次和至少加注一次计数。Fold to Raise 分母为在同街实际回应对手加注的次数，无样本时省略。Showdown Count 按进入摊牌的手数计数。All-in Count 按曾通过动作或盲注用尽该座位筹码的手数计数。
+
+### AI Inspector
+
+在 Watch 牌桌按 `I` 打开 Inspector。正在等待的请求会取消，已提交的行动继续保留。界面默认选中最近完成的决策。按 `Esc` 返回，牌桌保持暂停，按 `P` 继续或 `S` 单步。Play 界面没有私有决策入口。
+
+| 界面 | 操作 |
+| --- | --- |
+| Analysis | 查看候选动作、实际提交动作、耗时、Token、失败状态和模型已返回的解释 |
+| Context | 查看该次请求的底牌、公共牌、行动历史、记忆、实际策略和模型参数。按 `V` 切换结构化或原始文本，按 `C` 复制记录的协议与输入 |
+| History | 用 `↑↓` 或 `PgUp/PgDn` 浏览该座位的决策，包括取消和兜底。按 `Enter` 查看选中决策 |
+| Prompt | 查看当前策略和所选请求的版本。按 `E` 编辑当前多行策略，`F2` 应用，`Esc` 放弃草稿。用 `[` / `]` 浏览版本，按 `R` 确认恢复旧策略 |
+
+`Tab` 切换界面，`←/→` 切换座位，长文本可用方向键或翻页键滚动。复制使用终端的 OSC 52，需要终端许可。Inspector 可查看两个 AI 座位的私有上下文，参赛模型继续只接收自己座位的观察和记忆。
+
+策略为每场比赛的每个座位从 v1 起独立编号。应用编辑或恢复旧策略都会追加版本，只影响该座位的后续请求。本场已提交的动作及原玩家档案保持原样。Local Bot 使用固定策略。Inspector 展示已收到的模型理由及供应商可用的摘要，等待中显示请求编号与耗时。
+
 ### 本地比赛记录
 
 在 Settings 的 General 将 Recording 设为 Off、Public 或 Full，按 `F2` 保存。切换到 Full 时需按 `F` 确认，配置文件也可显式设置 `game.recording`。比赛使用开赛时的设置。牌桌显示 `REC Public`、`REC Full`、`REC Off` 或 `REC Error`，保存成功后在比赛结果区显示目录。
 
 | 模式 | 文件内容 |
 | --- | --- |
-| Off | 内存历史和座位记忆仍可用 |
+| Off | 仅内存历史、座位记忆与 Inspector |
 | Public（默认） | 公开牌局及结果，发牌事件中的底牌留空，只有摊牌会公开底牌。动作保留 Human、Agent 或 Fallback 来源 |
-| Full | 加上双方底牌、座位配置及策略初始版本、每次请求尝试、实际发送的应用层 Prompt、用量、候选动作和最终提交动作 |
+| Full | 加上双方底牌、座位配置及策略版本历史、每次请求尝试、实际发送的应用层 Prompt、用量、候选动作和最终提交动作 |
 
 默认目录为 `~/.aceace/matches/<match-uuid>/`。用 `ACEACE_MATCHES_DIR` 可指定其他位置。目录下的 `metadata.json` 保存版本、开赛配置、结果及完整性状态，`events.jsonl` 按全局序号追加游戏和决策事件。Public 省略私有决策事件，序号允许有间隔。终局类型有筹码归零、手数上限领先、手数上限平局、主动中止和异常中断。
 
@@ -45,23 +64,17 @@ Public 在比赛中异步分批写入。Full 在结束或正常退出时才将�
 bun -e 'import { readMatch } from "./src/game/match-reader"; const m = await readMatch(process.argv[1]); console.log(m.status, m.records.length, m.issues)' -- "$HOME/.aceace/matches/<match-uuid>"
 ```
 
-Full 的 `decision-sent` 记录 AceAce 通过 HTTP 适配器实际发送的应用层内容，经必要脱敏后保存。请求的 `input` 包含该座位的策略、观察及已启用的记忆。根据相同的 `requestId` 可关联 `decision-requested`、`decision-finished` 和实际提交的 `action-taken`。服务端或 Harness 添加的内部上下文不在此范围内。
+Inspector 从内存读取实际请求和响应，Off、Public 或写入失败时仍可查看。Full 的 `decision-sent` 保存 AceAce 通过 HTTP 适配器实际发送的应用层内容，`strategy-updated` 保存该座位追加的策略版本。请求的 `input` 包含该座位的策略、观察及已启用的记忆。根据相同的 `requestId` 可关联请求开始、发送、结束及提交的动作。记录仅覆盖 AceAce 实际传给适配器的内容。
 
 可在外部玩家档案开启 Decision rationale，或设置 `decisionRationale: true`。模型可随动作附上不超过 320 字符的理由。HTTP 适配器会分别保留兼容服务显式返回的推理摘要与公开接口中的 reasoning 信息。缺失的字段省略。解释只供复盘，录制前清理控制字符、脱敏并限制长度。DeepSeek 的接口通过 `reasoning_content` 暴露相关文本。 [DeepSeek Chat Completions 文档](https://api-docs.deepseek.com/api/create-chat-completion/)
 
 Full 文件可能包含私有底牌、策略及模型输出。采用私有文件权限，并对已知认证值做脱敏。认证 Header、凭据存储及原始 HTTP 错误体不进入记录。若要分享，优先使用 Public 文件，并检查你填写的玩家名称等公开内容。
 
-首手沿用原有请求格式。之后记忆可包含已结算手牌的己方底牌、公开行动、公共牌、摊牌和结果。先用明确的字段生成结构化摘要，再从最早的手牌开始省略。当前观察、合法动作和完整的本手行动历史独立于这个预算。
-
-公开统计覆盖所有已结算手牌。VPIP 和 PFR 分母为已结算手数，分别按至少主动投入一次和至少加注一次计数。Fold to Raise 分母为在同街实际回应对手加注的次数，无样本时省略。Showdown Count 按进入摊牌的手数计数。All-in Count 按曾通过动作或盲注用尽该座位筹码的手数计数。
-
-比赛事件和决策尝试保留在应用进程中。目前可验证记录顺序和记忆内容，磁盘记录功能将另行交付。
-
 ### Codex CLI（实验性）
 
 在 Models 里选择 Codex Provider，填写本机 CLI 支持的模型 ID，并在 Players 建立关联档案。首次使用可在终端运行 `codex login`，用 `codex login status` 查看状态。Codex 通过临时目录执行单次 `codex exec`，只继承运行和定位本机登录所需的一组环境变量。游戏不会读取登录凭据内容。CLI 仍可访问其用户权限和只读沙箱允许访问的内容，完整信息隔离尚未验证。
 
-Codex 的 `requestOptions` 支持 `reasoning_effort`，默认 `"low"`。可以改为 `"none"`，可用档位取决于所选模型。含 Codex 的比赛会把 Full 降为 Public。相同系统用户权限下的 CLI 仍可能读取以前的 HTTP 对局私有文件，文件权限和只读沙箱无法提供严格隔离。需要严格隔离时，可用 `ACEACE_DISABLE_CODEX=1 bun run start` 禁用该 Provider，或在有独立文件访问边界的环境中运行。
+Codex 的 `requestOptions` 支持 `reasoning_effort`，默认 `"low"`。可以改为 `"none"`，可用档位取决于所选模型。Inspector 可在内存显示 CLI 返回的摘要和可用用量。含 Codex 的比赛会把 Full 降为 Public。相同系统用户权限下的 CLI 仍可能读取以前的 HTTP 对局私有文件，文件权限和只读沙箱无法提供严格隔离。需要严格隔离时，可用 `ACEACE_DISABLE_CODEX=1 bun run start` 禁用该 Provider，或在有独立文件访问边界的环境中运行。 [Codex JSONL 事件文档](https://learn.chatgpt.com/docs/non-interactive-mode#make-output-machine-readable)
 
 ### OpenAI 兼容的 HTTP 服务
 

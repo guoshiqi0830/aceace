@@ -143,7 +143,7 @@ export function ActionPanel(props: {
                   {seatName(props.state.seats, wait().seatId)}
                 </text>
                 <text fg={colors.gold} flexShrink={0}>
-                  {`· Thinking… ${(Math.floor(wait().elapsedMs / 100) / 10).toFixed(1)}s / ${wait().timeoutMs / 1000}s`}
+                  {`· Thinking… ${(Math.floor(wait().elapsedMs / 100) / 10).toFixed(1)}s / ${wait().timeoutMs / 1000}s${props.state.viewpoint.kind === "spectator" ? ` · #${wait().requestId}` : ""}`}
                 </text>
               </box>
             )}
@@ -160,8 +160,8 @@ export function ActionPanel(props: {
       </Switch>
       <Show when={!props.state.confirmLobby && props.menu !== "custom" && props.menu !== "all-in"}>
         <text height={1} fg={colors.muted} wrapMode="none" truncate>
-          {props.result ? `Enter Lobby · ${recording()}`
-            : `${recording()} · ${props.viewingHistory ? "" : "H Log · "}M ${props.animationLabel} · B Lobby${props.menu === "actions" && !props.viewingHistory ? " · Esc Exit" : ""}`}
+          {`${props.state.viewpoint.kind === "spectator" ? "I Inspect · " : ""}${props.result ? `Enter Lobby · ${recording()}`
+            : `${recording()} · ${props.viewingHistory ? "" : "H Log · "}M ${props.animationLabel} · B Lobby${props.menu === "actions" && !props.viewingHistory ? " · Esc Exit" : ""}`}`}
         </text>
       </Show>
     </box>

@@ -124,7 +124,7 @@ export function Settings(props: {
       const apply = (recording: RecordingMode) => setDraft({ ...current, game: { ...current.game, recording } })
       if (next === "full") setConfirm({
         question: "Enable private match recording?",
-        detail: "Full saves hidden cards, model prompts and explanations. Codex matches use Public.",
+        detail: "Full saves hidden cards and model prompts at match end or normal exit. A crash can lose the record. Codex uses Public.",
         applyKey: "f", applyLabel: "Enable Full", apply: () => { apply("full") },
       })
       else apply(next)

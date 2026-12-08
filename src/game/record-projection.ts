@@ -14,6 +14,7 @@ export function publicRecord(record: MatchRecord): MatchRecord | undefined {
     case "decision-requested":
     case "decision-sent":
     case "decision-finished":
+    case "strategy-updated":
       return
     case "match-started":
       return { ...record, seats: record.seats.map(publicSeat) }

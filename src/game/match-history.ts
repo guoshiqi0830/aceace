@@ -7,7 +7,7 @@ import type { MemorySettings } from "./memory-settings"
 import type { PublicAction } from "./views"
 import { matchResult } from "../match-result"
 import type { FinalResult, RecordedStack } from "./recording-types"
-import type { RecordedReply, SentDecision } from "./trace"
+import type { RecordedReply, SentDecision, StrategyVersion } from "./trace"
 
 type Stacks = readonly RecordedStack[]
 type Hands = Extract<GameEvent, { type: "hole-cards-dealt" }>["hands"]
@@ -34,8 +34,10 @@ type MatchEvent = PokerEvent
   | { readonly type: "match-started"; readonly seats: readonly SeatLabel[]; readonly blinds: MatchSnapshot["blinds"]; readonly startingStacks: Stacks; readonly maxHands: number | null }
   | { readonly type: "match-ended"; readonly handId: number; readonly reason: EndReason; readonly stacks: Stacks; readonly result: FinalResult }
   | { readonly type: "match-abandoned" | "match-interrupted"; readonly handId: number | null; readonly stacks: Stacks; readonly pot: number; readonly result: FinalResult }
-  | (AttemptIdentity & { readonly type: "decision-requested"; readonly modelId?: string })
+  | (AttemptIdentity & { readonly type: "decision-requested"; readonly street: Street; readonly modelId?: string;
+    readonly provider?: SentDecision["provider"]; readonly promptVersion?: number })
   | (AttemptIdentity & { readonly type: "decision-sent"; readonly request: SentDecision; readonly redacted: boolean })
+  | (StrategyVersion & { readonly type: "strategy-updated"; readonly previousVersion: number })
   | (AttemptIdentity & {
     readonly type: "decision-finished"; readonly failure?: DecisionFailure; readonly candidate: Action | null;
     readonly submitted: Action | null; readonly fallback: boolean; readonly elapsedMs: number; readonly usage?: TokenUsage;
@@ -43,7 +45,14 @@ type MatchEvent = PokerEvent
     readonly parseStatus: "parsed" | "invalid" | "not-parsed"; readonly providerIssue?: ProviderIssue
   })
 
-export type MatchRecord = MatchEvent & { readonly matchId: string; readonly sequence: number; readonly at: number }
+type RecordIdentity = { readonly matchId: string; readonly sequence: number; readonly at: number }
+export type MatchRecord = MatchEvent & RecordIdentity
+
+export interface DecisionAttempt {
+  readonly started: Extract<MatchRecord, { type: "decision-requested" }>
+  sent?: Extract<MatchRecord, { type: "decision-sent" }>
+  finished?: Extract<MatchRecord, { type: "decision-finished" }>
+}
 
 type Accepted = Extract<Transition, { ok: true }>
 
@@ -66,6 +75,8 @@ export class MatchHistory {
   readonly #records: MatchRecord[] = []
   readonly #completed: { readonly summary: HandSummary; readonly dealt: Hands }[] = []
   readonly #stats = new Map<SeatId, SeatStats>()
+  readonly #attempts = new Map<number, DecisionAttempt>()
+  readonly #strategies = new Map<SeatId, StrategyVersion[]>()
   #hand?: BuildingHand
   #latestStacks: Stacks
   readonly #opening: ReadonlyMap<SeatId, number>
@@ -92,6 +103,42 @@ export class MatchHistory {
     this.#recordListener = listener
   }
 
+  decision(requestId: number): DecisionAttempt | undefined {
+    return structuredClone(this.#attempts.get(requestId))
+  }
+
+  decisions() {
+    return [...this.#attempts.values()].map(({ started, finished }) => ({
+      requestId: started.requestId, handId: started.handId, seatId: started.seatId, street: started.street,
+      action: finished?.submitted ? { ...finished.submitted } : undefined, elapsedMs: finished?.elapsedMs,
+      status: finished ? finished.failure ?? "completed" : "pending" as const, fallback: finished?.fallback,
+    }))
+  }
+
+  startStrategy(seatId: SeatId, prompt: string) {
+    this.#strategies.set(seatId, [Object.freeze({ seatId, version: 1, prompt, createdAt: this.started.at })])
+  }
+
+  strategy(seatId: SeatId): StrategyVersion | undefined {
+    return this.#strategies.get(seatId)?.at(-1)
+  }
+
+  strategies(seatId: SeatId): readonly StrategyVersion[] {
+    return structuredClone(this.#strategies.get(seatId) ?? [])
+  }
+
+  updateStrategy(seatId: SeatId, prompt: string, effectiveFrom?: StrategyVersion["effectiveFrom"]) {
+    const versions = this.#strategies.get(seatId)
+    const previous = versions?.at(-1)
+    if (!versions || !previous || this.#finished) return
+    const strategy = Object.freeze({ seatId, version: previous.version + 1, prompt, createdAt: Date.now(),
+      ...(effectiveFrom ? { effectiveFrom: Object.freeze({ ...effectiveFrom }) } : {}),
+    })
+    versions.push(strategy)
+    this.#append({ ...strategy, type: "strategy-updated", previousVersion: previous.version })
+    return strategy
+  }
+
   memoryFor(seatId: SeatId, settings: MemorySettings) {
     if (!settings.enabled || !this.#stats.has(seatId)) return
     const recent = this.#completed.slice(Math.max(0, this.#completed.length - settings.recentHands)).map(({ summary, dealt }) => ({
@@ -103,20 +150,26 @@ export class MatchHistory {
       opposingSeat && { seatId: opposingSeat[0], stats: opposingSeat[1] })
   }
 
-  decisionRequested(identity: AttemptIdentity, modelId?: string) {
+  decisionRequested(identity: AttemptIdentity, modelId?: string, provider?: SentDecision["provider"], promptVersion?: number) {
     const { handId, actionVersion, seatId, requestId } = identity
-    this.#append({ type: "decision-requested", handId, actionVersion, seatId, requestId, modelId })
+    const started = this.#append({ type: "decision-requested", handId, actionVersion, seatId, requestId,
+      street: this.#hand?.street ?? "preflop", modelId, provider, promptVersion })
+    this.#attempts.set(requestId, { started })
   }
 
   decisionSent(identity: AttemptIdentity, request: SentDecision, redacted: boolean) {
     const { handId, actionVersion, seatId, requestId } = identity
-    this.#append({ type: "decision-sent", handId, actionVersion, seatId, requestId, request, redacted })
+    const attempt = this.#attempts.get(requestId)
+    if (!attempt || attempt.finished || attempt.sent) return
+    attempt.sent = this.#append({ type: "decision-sent", handId, actionVersion, seatId, requestId, request, redacted })
   }
 
   decisionFinished(identity: AttemptIdentity, result: Pick<Extract<MatchEvent, { type: "decision-finished" }>,
     "failure" | "candidate" | "submitted" | "fallback" | "elapsedMs" | "usage" | "legality" | "response" | "parseStatus" | "providerIssue">) {
     const { handId, actionVersion, seatId, requestId } = identity
-    this.#append({ type: "decision-finished", handId, actionVersion, seatId, requestId, ...result })
+    const attempt = this.#attempts.get(requestId)
+    if (!attempt || attempt.finished) return
+    attempt.finished = this.#append({ type: "decision-finished", handId, actionVersion, seatId, requestId, ...result })
   }
 
   accept(transition: Accepted, endReason: EndReason | null, requestId?: number, source: "human" | "agent" | "fallback" = "human") {
@@ -180,9 +233,10 @@ export class MatchHistory {
       result: { kind: interrupted ? "interrupted" : "abandoned", players, pot } })
   }
 
-  #append(event: MatchEvent) {
+  #append<T extends MatchEvent>(event: T): T & RecordIdentity {
     const record = { ...structuredClone(event), matchId: this.matchId, sequence: this.#records.length + 1, at: Date.now() }
     this.#records.push(record)
     this.#recordListener?.(record)
+    return record
   }
 }

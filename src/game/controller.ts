@@ -4,7 +4,7 @@ import { MatchHistory } from "./match-history"
 import { MatchRecorder, type RecordingOptions } from "./match-recorder"
 import { CodexAgent } from "./codex-agent"
 import type { RecordingStatus } from "./recording-types"
-import type { DecisionTraceSink, RecordedReply } from "./trace"
+import { RecordRedactor, type DecisionTraceSink, type RecordedReply, type StrategyVersion } from "./trace"
 import type { MemorySettings } from "./memory-settings"
 import { observePlayer, projectEvents, projectTable, type PlayerObservation, type TableView, type Viewpoint, type VisibleGameEvent } from "./views"
 
@@ -90,6 +90,7 @@ interface GameOptions {
   readonly actionDelayMs?: number
   readonly handDelayMs?: number
   readonly recording?: RecordingOptions
+  readonly traceSecrets?: readonly string[]
 }
 
 interface PendingDecision {
@@ -99,6 +100,7 @@ interface PendingDecision {
   readonly abort: AbortController
   readonly started: number
   readonly rememberedHands?: number
+  readonly strategy?: StrategyVersion
   response?: RecordedReply
   clearDeadline: () => void
 }
@@ -143,6 +145,7 @@ export class GameController {
   #state: GameState
   #engine: HoldemEngine | null = null
   #history: MatchHistory | null = null
+  #redactor = new RecordRedactor()
   #recorder?: MatchRecorder
   #pending: PendingDecision | null = null
   #scheduled: { matchId: number; cancel: () => void } | null = null
@@ -179,7 +182,50 @@ export class GameController {
   }
 
   getMatchHistory() {
+    // Trusted export for internal diagnostics. Player-facing inspection uses the gated queries below.
     return this.#history?.snapshot() ?? null
+  }
+
+  canInspect(): boolean {
+    const { table, viewpoint, confirmLobby } = this.#state
+    return table !== null && viewpoint.kind === "spectator" && !confirmLobby
+  }
+
+  openInspector(): boolean {
+    if (!this.canInspect()) return false
+    this.pause()
+    return true
+  }
+
+  inspectionHistory() {
+    return this.canInspect() ? this.#history?.decisions() ?? [] : []
+  }
+
+  inspectDecision(requestId: number) {
+    return this.canInspect() ? this.#history?.decision(requestId) : undefined
+  }
+
+  inspectStrategies(seatId: SeatId) {
+    return this.canInspect() ? this.#history?.strategies(seatId) ?? [] : []
+  }
+
+  canEditStrategy(seatId: SeatId): boolean {
+    return this.canInspect() && this.#state.playback === "paused" && !this.#state.endReason
+      && this.#pending === null && this.#history?.strategy(seatId) !== undefined
+  }
+
+  updateStrategy(seatId: SeatId, prompt: string): StrategyVersion | undefined {
+    if (!this.canEditStrategy(seatId)) return
+    const hand = this.#state.table?.hand
+    const effectiveFrom = hand?.actingSeat === seatId ? { handId: hand.id, actionVersion: hand.actionVersion } : undefined
+    const strategy = this.#history?.updateStrategy(seatId, this.#redactor.text(prompt).text, effectiveFrom)
+    return structuredClone(strategy)
+  }
+
+  restoreStrategy(seatId: SeatId, version: number): StrategyVersion | undefined {
+    if (!this.canEditStrategy(seatId)) return
+    const source = this.#history?.strategies(seatId).find(entry => entry.version === version)
+    if (source) return this.updateStrategy(seatId, source.prompt)
   }
 
   async flushRecording() {
@@ -215,6 +261,11 @@ export class GameController {
       playback: this.#state.viewpoint.kind === "player" ? "manual" : this.#viewportAvailable ? "playing" : "paused",
     }
     this.#history = new MatchHistory(initial, this.#state.seats, this.#state.maxHands)
+    this.#redactor = new RecordRedactor([...(this.options.traceSecrets ?? []), ...(this.options.recording?.secrets ?? [])])
+    for (const seat of this.options.seats) {
+      const model = seat.type === "agent" ? seat.agent.modelInfo : undefined
+      if (model) this.#history.startStrategy(seat.seatId, this.#redactor.text(model.strategyPrompt ?? "").text)
+    }
     this.#startRecording(this.#history)
     return this.#publishTransition(first, projectTable(initial, this.#state.viewpoint, []))
   }
@@ -302,9 +353,19 @@ export class GameController {
     if (!options || options.mode === "off") return
     const codex = this.options.seats.some(seat => seat.type === "agent" && seat.agent instanceof CodexAgent)
     const mode = options.mode === "full" && codex ? "public" : options.mode
-    const recorder = new MatchRecorder(history.started, { ...options, mode }, recording => {
+    const seats = options.seats ?? (() => this.options.seats.map(seat => {
+      const { seatId, name, type } = seat
+      if (type === "human") return { seatId, name, type }
+      const model = seat.agent.modelInfo
+      const strategy = history.strategy(seatId)
+      return { seatId, name, type, timeoutMs: seat.timeoutMs, memory: seat.memory,
+        provider: model?.provider, modelId: model?.model,
+        strategy: strategy && { version: 1 as const, prompt: strategy.prompt, createdAt: strategy.createdAt },
+      }
+    }))
+    const recorder = new MatchRecorder(history.started, { ...options, mode, seats }, recording => {
       if (this.#recorder === recorder) this.#publish({ ...this.#state, recording })
-    })
+    }, this.#redactor)
     this.#recorder = recorder
     this.#state = { ...this.#state, recording: recorder.status }
     history.publishRecords(record => recorder.append(record))
@@ -361,9 +422,13 @@ export class GameController {
     const request: PendingDecision = {
       id: ++this.#requestId, turn, seat, abort: new AbortController(), started: this.#clock.now(), clearDeadline: () => {},
       rememberedHands: memory?.recentHands.length,
+      strategy: this.#history?.strategy(seat.seatId),
     }
     this.#pending = request
-    this.#history?.decisionRequested({ ...turn, requestId: request.id }, request.seat.modelId)
+    const model = seat.agent.modelInfo
+    const modelId = model?.model ?? seat.modelId
+    this.#history?.decisionRequested({ ...turn, requestId: request.id },
+      modelId === undefined ? undefined : this.#redactor.text(modelId).text, model?.provider, request.strategy?.version)
     request.clearDeadline = this.#clock.after(seat.timeoutMs, () => this.#finishDecision(request, undefined, "timeout"))
     this.#publish({ ...this.#state, thinking: true })
     if (this.#pending === request) void this.#decide(request, memory ? { ...observation, memory } : observation)
@@ -438,7 +503,7 @@ export class GameController {
   async #decide(request: PendingDecision, observation: PlayerObservation) {
     let decision: AgentDecision
     try {
-      decision = await request.seat.agent.decide(observation, request.abort.signal, this.#traceFor(request))
+      decision = await request.seat.agent.decide(observation, request.abort.signal, this.#traceFor(request), request.strategy)
     } catch (error) {
       this.#finishDecision(request, undefined, error instanceof AgentError ? error.kind : "provider-error",
         error instanceof AgentError ? error.usage : undefined, error instanceof AgentError ? error.providerIssue : undefined)
@@ -448,28 +513,28 @@ export class GameController {
   }
 
   #traceFor(request: PendingDecision): DecisionTraceSink | undefined {
-    const recorder = this.#recorder
     const history = this.#history
-    if (recorder?.mode !== "full" || !history) return
-    const active = () => this.#pending === request && recorder.status.status !== "error"
+    if (!history) return
+    const redactor = this.#redactor
+    const active = () => this.#pending === request
     let sent = false
     return {
-      protect: secret => { if (active()) recorder.redactor.add(secret) },
+      protect: secret => { if (active()) redactor.add(secret) },
       sent: payload => {
         if (sent || !active()) return
         sent = true
-        const redactor = recorder.redactor
         const model = redactor.text(payload.model)
         const protocol = redactor.text(payload.protocol)
         const input = redactor.text(payload.input)
         const parameters = redactor.clean(payload.parameters)
         history.decisionSent({ ...request.turn, requestId: request.id }, {
-          provider: payload.provider, model: model.text, protocol: protocol.text, input: input.text, parameters, promptVersion: 1,
+          provider: payload.provider, model: model.text, protocol: protocol.text, input: input.text, parameters,
+          promptVersion: request.strategy?.version ?? 1,
         }, model.redacted || protocol.redacted || input.redacted || JSON.stringify(parameters) !== JSON.stringify(payload.parameters))
       },
       received: reply => {
         if (sent && active() && !request.response && this.#clock.now() - request.started < request.seat.timeoutMs) {
-          request.response = recorder.redactor.reply(reply)
+          request.response = redactor.reply(reply)
         }
       },
     }

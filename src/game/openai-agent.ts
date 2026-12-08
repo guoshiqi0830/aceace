@@ -2,7 +2,7 @@ import { AgentError, readTokenUsage, type AgentDecision, type PlayerAgent } from
 import { buildPokerPrompt, parseDecisionOutput } from "./model-action"
 import { httpRequestParameters, normalizeModelBaseUrl, type HttpModelConfig, type RequestOptions } from "./model-config"
 import type { PlayerObservation } from "./views"
-import type { DecisionTraceSink } from "./trace"
+import type { DecisionTraceSink, StrategyVersion } from "./trace"
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined
@@ -36,9 +36,13 @@ export class OpenAICompatibleAgent implements PlayerAgent {
     this.#decisionRationale = config.decisionRationale === true
   }
 
-  async decide(observation: PlayerObservation, signal: AbortSignal, trace?: DecisionTraceSink): Promise<AgentDecision> {
+  get modelInfo() {
+    return { provider: "openai-compatible" as const, model: this.#model, strategyPrompt: this.#strategyPrompt }
+  }
+
+  async decide(observation: PlayerObservation, signal: AbortSignal, trace?: DecisionTraceSink, strategy?: StrategyVersion): Promise<AgentDecision> {
     signal.throwIfAborted()
-    const prompt = buildPokerPrompt(observation, this.#strategyPrompt, false, this.#decisionRationale)
+    const prompt = buildPokerPrompt(observation, strategy?.prompt ?? this.#strategyPrompt, false, this.#decisionRationale)
     const parameters = { ...this.#options, stream: false }
     const body = JSON.stringify({
       ...parameters,

@@ -1,5 +1,13 @@
 import type { RequestOptions } from "./model-config"
 
+export interface StrategyVersion {
+  readonly seatId: string
+  readonly version: number
+  readonly prompt: string
+  readonly createdAt: number
+  readonly effectiveFrom?: { readonly handId: number; readonly actionVersion: number }
+}
+
 export interface SentDecision {
   readonly provider: "openai-compatible" | "codex"
   readonly model: string
@@ -48,7 +56,7 @@ export class RecordRedactor {
 
   text(input: string, limit = Infinity): RecordedText {
     // Redact before truncating so a boundary cannot preserve part of a known token.
-    let text = input.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "")
+    let text = terminalText(input)
     for (const secret of this.#secrets) text = text.replaceAll(secret, "[redacted]")
     text = text.replace(/\bBearer[ \t]+[^\s"',;<>\\]+/ig, "Bearer [redacted]")
       .replace(/\b(?:sk|sess)-[A-Za-z0-9_-]{12,}\b/g, "[redacted]")
@@ -74,4 +82,10 @@ export class RecordRedactor {
       reasoningInformation: reply.reasoningInformation === undefined ? undefined : this.text(reply.reasoningInformation, 2048),
     }
   }
+}
+
+export function terminalText(input: string): string {
+  return input.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/g, "")
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "")
 }

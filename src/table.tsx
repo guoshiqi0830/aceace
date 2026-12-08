@@ -5,6 +5,7 @@ import { ActionPanel, actionPanelHeight } from "./action-panel"
 import { Card } from "./card"
 import { Seat } from "./seat"
 import { HistoryPanel } from "./history-panel"
+import { Inspector } from "./inspector"
 import type { Card as CardValue } from "./holdem/cards"
 import type { ActionInput, LegalAction, SeatId } from "./holdem/engine"
 import type { BatchIdentity, DecisionWait, GameController } from "./game/controller"
@@ -35,6 +36,7 @@ export function PokerTable(props: {
   const [shown, setShown] = createSignal<TableView | null>(null)
   const [prepared, setPrepared] = createSignal<BatchIdentity | null>(null)
   const [historyOpen, setHistoryOpen] = createSignal(false)
+  const [inspectorOpen, setInspectorOpen] = createSignal(false)
   const [historyOffset, setHistoryOffset] = createSignal(0)
   const [selected, setSelected] = createSignal(0)
   const [menu, setMenu] = createSignal<ActionMenu>("actions")
@@ -264,7 +266,7 @@ export function PokerTable(props: {
   }
 
   useKeyboard(key => {
-    if (key.repeated || key.ctrl || key.meta) return
+    if (inspectorOpen() || key.repeated || key.ctrl || key.meta) return
     const { phase, playback, confirmLobby } = state()
     if (confirmLobby) {
       key.preventDefault()
@@ -303,6 +305,12 @@ export function PokerTable(props: {
       key.preventDefault()
       controller.requestLobby()
       presentation.skip()
+      return
+    }
+    if (key.name === "i" && controller.openInspector()) {
+      key.preventDefault()
+      presentation.skip()
+      setInspectorOpen(true)
       return
     }
     if (key.name === "p" && playback !== "manual") {
@@ -405,14 +413,14 @@ export function PokerTable(props: {
       rows={historyRows()} offset={Math.min(historyOffset(), Math.max(0, (shown()?.history.length ?? 0) - historyRows()))} />
   )
 
-  return (
+  return <Show when={inspectorOpen()} fallback={
     <box width="100%" height="100%" paddingX={1} backgroundColor={colors.background}>
       <Show when={fits()} fallback={
         <box>
           <Show when={state().confirmLobby} fallback={
             <>
               <text fg={colors.gold}>AceAce · Enlarge pane</text>
-              <text fg={colors.muted}>B Lobby · Esc Exit</text>
+              <text fg={colors.muted}>{controller.canInspect() ? "I Inspect · " : ""}B Lobby · Esc Exit</text>
               <Show when={state().playback === "paused"}><text fg={colors.muted}>Paused · Enlarge, then P Resume</text></Show>
             </>
           }>
@@ -491,5 +499,7 @@ export function PokerTable(props: {
         </Show>
       </Show>
     </box>
-  )
+  }>
+    <Inspector controller={controller} seats={state().seats} onClose={() => setInspectorOpen(false)} />
+  </Show>
 }

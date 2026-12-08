@@ -121,7 +121,7 @@ test("rejects malformed Codex output and kills a cancelled process", async () =>
   }, `await Bun.sleep(10000)`)
 })
 
-test("the opt-in Codex schema accepts a rationale or null without capturing reasoning events", async () => {
+test("the Codex trace separates the opt-in rationale from the CLI's documented reasoning summary", async () => {
   const received: unknown[] = []
   for (const reason of ["A short decision explanation.", null]) {
     await withFakeCli(async binary => {
@@ -133,14 +133,13 @@ test("the opt-in Codex schema accepts a rationale or null without capturing reas
       const schema = await Bun.file(args[args.indexOf("--output-schema") + 1]).json()
       if (!schema.required.includes("reason") || !schema.properties.reason.type.includes("null")) process.exit(3)
       if (!prompt.split("\\n\\n")[0].includes("reason field")) process.exit(4)
-      emit({type:"item.completed", item:{type:"reasoning",text:"raw CLI reasoning"}})
+      emit({type:"item.completed", item:{type:"reasoning",text:"summary supplied by the CLI"}})
       answer({ action:"call", to:null, reason:${JSON.stringify(reason)} })
       emit({type:"turn.completed"})
     `)
   }
-  expect(received[0]).toMatchObject({ parse: "parsed", rationale: "A short decision explanation." })
+  expect(received[0]).toMatchObject({ parse: "parsed", rationale: "A short decision explanation.", reasoningSummary: "summary supplied by the CLI" })
   expect(received[1]).toMatchObject({ parse: "parsed", rationale: undefined })
-  expect(JSON.stringify(received)).not.toContain("raw CLI reasoning")
 })
 
 test("Codex sends the same separate memory and current observation as the HTTP prompt", async () => {

@@ -145,7 +145,8 @@ test("the same profile dispatches separate seat histories to the real HTTP adapt
     try {
       controller.startMatch()
       await completed.promise
-      expect(JSON.stringify(controller.getMatchHistory())).not.toContain("PRIVATE_MODEL_REASON")
+      expect(JSON.stringify(controller.getMatchHistory())).toContain("PRIVATE_MODEL_REASON")
+      expect(JSON.stringify(sent)).not.toContain("PRIVATE_MODEL_REASON")
       return { history: controller.getMatchHistory()!, requests: structuredClone(sent) }
     } finally {
       clearTimeout(timer)
