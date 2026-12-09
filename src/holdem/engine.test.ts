@@ -42,8 +42,8 @@ describe("heads-up dealing and betting", () => {
     expect(eventTypes(opened.events)).toEqual(["hand-started", "blind-posted", "blind-posted", "hole-cards-dealt", "acting-seat-changed"])
     expect(opened.snapshot.hand).toMatchObject({ id: 1, actionVersion: 1, dealerSeat: "north", actingSeat: "north", street: "preflop", pot: 15, board: [] })
     expect(opened.snapshot.players).toEqual([
-      { seatId: "north", stack: 995, streetContribution: 5, contribution: 5, holeCards: ["As", "Ad"] },
-      { seatId: "south", stack: 990, streetContribution: 10, contribution: 10, holeCards: ["Kh", "Kd"] },
+      { seatId: "north", stack: 995, streetContribution: 5, contribution: 5, holeCards: ["As", "Ad"], status: "active" },
+      { seatId: "south", stack: 990, streetContribution: 10, contribution: 10, holeCards: ["Kh", "Kd"], status: "active" },
     ])
     expect(engine.startHand()).toMatchObject({ ok: false, reason: "hand-in-progress", events: [] })
     act(engine, { type: "fold" })

@@ -1,5 +1,5 @@
 import type { Card } from "../holdem/cards"
-import type { GameEvent, MatchSnapshot, SeatId, Street } from "../holdem/engine"
+import type { GameEvent, HandOutcome, HandResult, MatchSnapshot, SeatId, Street } from "../holdem/engine"
 import type { SeatMemory } from "./memory"
 
 type Player = MatchSnapshot["players"][number]
@@ -11,8 +11,11 @@ export type Viewpoint = { readonly kind: "player"; readonly seatId: SeatId } | {
 
 export type PublicAction = Extract<GameEvent, { type: "action-taken" }> & { readonly street: Street }
 
-export type VisibleGameEvent = Exclude<GameEvent, { type: "hole-cards-dealt" | "action-taken" }>
+export type RecordedSettlement = Omit<Extract<GameEvent, { type: "hand-settled" }>, "result"> & { readonly result: HandOutcome }
+
+export type VisibleGameEvent = Exclude<GameEvent, { type: "hole-cards-dealt" | "action-taken" | "hand-settled" }>
   | PublicAction
+  | RecordedSettlement
   | {
     readonly type: "hole-cards-dealt"
     readonly handId: number
@@ -26,7 +29,8 @@ export interface TablePlayer extends PublicPlayer {
 export interface TableView {
   readonly blinds: BlindInfo
   readonly players: readonly TablePlayer[]
-  readonly hand: Omit<Hand, "lastFullRaise"> | null
+  readonly hand: Pick<Hand, "id" | "actionVersion" | "dealerSeat" | "actingSeat" | "street" | "board" | "pot" | "legalActions">
+    & { readonly result: HandOutcome | null } | null
   readonly history: readonly PublicAction[]
   readonly winner: SeatId | null
 }
@@ -49,6 +53,12 @@ export interface PlayerObservation {
 
 function publicPlayer({ seatId, stack, contribution, streetContribution }: Player): PublicPlayer {
   return { seatId, stack, contribution, streetContribution }
+}
+
+/** CP1 keeps the current two-seat presentation and V1 recording format stable. */
+export function headsUpOutcome(result: HandResult): HandOutcome {
+  const { pot, awards, winners, reason } = result
+  return reason === "showdown" ? { pot, awards, winners, reason, hands: result.hands } : { pot, awards, winners, reason }
 }
 
 export function observePlayer(snapshot: MatchSnapshot, seatId: SeatId, history: readonly PublicAction[]): PlayerObservation | null {
@@ -74,12 +84,12 @@ export function projectTable(snapshot: MatchSnapshot, viewpoint: Viewpoint, hist
     history,
     players: snapshot.players.map((player) => ({
       ...publicPlayer(player),
-      cards: player.seatId === viewer || hand?.result?.reason === "showdown"
+      cards: player.seatId === viewer || hand?.result?.reason === "showdown" && hand.result.hands.some(revealed => revealed.seatId === player.seatId)
         ? player.holeCards : player.holeCards.map(() => null),
     })),
     hand: hand && {
       id: hand.id, actionVersion: hand.actionVersion, dealerSeat: hand.dealerSeat, actingSeat: hand.actingSeat,
-      street: hand.street, board: hand.board, pot: hand.pot, result: hand.result,
+      street: hand.street, board: hand.board, pot: hand.pot, result: hand.result && headsUpOutcome(hand.result),
       legalActions: hand.actingSeat === viewer ? hand.legalActions : [],
     },
   })
@@ -103,11 +113,12 @@ export function projectEvents(events: readonly GameEvent[], viewpoint: Viewpoint
         }
       case "action-taken":
         return { ...event, street }
+      case "hand-settled":
+        return { ...event, result: headsUpOutcome(event.result) }
       case "blind-posted":
       case "hole-cards-revealed":
       case "acting-seat-changed":
       case "uncalled-returned":
-      case "hand-settled":
       case "match-ended":
         return event
     }

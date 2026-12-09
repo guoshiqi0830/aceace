@@ -2,7 +2,7 @@ import { rollAmount, winLevel, type WinLevel } from "./chip-effects"
 import { defaultEffects, type AnimationSpeed, type EffectsConfig } from "./effects-config"
 import type { PublicAction, TablePlayer, TableView, VisibleGameEvent } from "./game/views"
 import type { Card } from "./holdem/cards"
-import type { HandResult, SeatId } from "./holdem/engine"
+import type { HandOutcome, SeatId } from "./holdem/engine"
 
 export type { AnimationSpeed } from "./effects-config"
 export const animationLabel: Record<AnimationSpeed, string> = { normal: "Normal", fast: "Fast", off: "Off" }
@@ -17,7 +17,7 @@ type MotionEffect =
   | { readonly kind: "reveal"; readonly cards: readonly HoleCard[] }
   | { readonly kind: "board"; readonly offset: number; readonly cards: readonly Card[] }
   | { readonly kind: "chips"; readonly event: ChipEvent; readonly motion: boolean; readonly feedback: boolean; readonly bigBlind: number }
-  | { readonly kind: "award"; readonly result: HandResult; readonly stacks: Settlement["stacks"]; readonly win?: Win; readonly motion: boolean; readonly bigBlind: number }
+  | { readonly kind: "award"; readonly result: HandOutcome; readonly stacks: Settlement["stacks"]; readonly win?: Win; readonly motion: boolean; readonly bigBlind: number }
 
 export type MotionFrame = { readonly effect: MotionEffect; readonly progress: number }
 export type AnimatedCard = { card: Card | null | undefined; flip: number }

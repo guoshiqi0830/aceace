@@ -4,7 +4,7 @@ import { Card } from "./card"
 import type { DecisionRecord } from "./game/controller"
 import { decisionForAction } from "./game/presentation"
 import type { TablePlayer, TableView } from "./game/views"
-import type { HandResult } from "./holdem/engine"
+import type { HandOutcome } from "./holdem/engine"
 import { actionFeedback, animatedHoleCard, animatedStack, isAllIn, type MotionFrame } from "./table-animation"
 import type { SeatAnchors } from "./table-replay"
 import { chips, colors, handRank, seatAction, signedChips, visibleActionLabel } from "./table-theme"
@@ -18,7 +18,7 @@ export function Seat(props: {
   lower?: boolean
   featured?: boolean
   delta?: number
-  result?: HandResult | null
+  result?: HandOutcome | null
   motion: MotionFrame | null
   anchors: SeatAnchors
   decisions: readonly DecisionRecord[]

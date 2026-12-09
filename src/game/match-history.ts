@@ -1,17 +1,18 @@
 import type { Card } from "../holdem/cards"
-import type { Action, GameEvent, HandResult, MatchSnapshot, SeatId, Street, Transition } from "../holdem/engine"
+import type { Action, GameEvent, HandOutcome, MatchSnapshot, SeatId, Street, Transition } from "../holdem/engine"
 import type { DecisionFailure, ProviderIssue, TokenUsage } from "./agent"
 import type { EndReason, SeatLabel } from "./controller"
 import { buildMemory, countHand, emptySeatStats, type SeatStats } from "./memory"
 import type { MemorySettings } from "./memory-settings"
-import type { PublicAction } from "./views"
+import { headsUpOutcome, type PublicAction, type RecordedSettlement } from "./views"
 import { matchResult } from "../match-result"
 import type { FinalResult, RecordedStack } from "./recording-types"
 import type { RecordedReply, SentDecision, StrategyVersion } from "./trace"
 
 type Stacks = readonly RecordedStack[]
 type Hands = Extract<GameEvent, { type: "hole-cards-dealt" }>["hands"]
-type PokerEvent = Exclude<GameEvent, { type: "action-taken" | "match-ended" | "hole-cards-dealt" }>
+type PokerEvent = Exclude<GameEvent, { type: "action-taken" | "match-ended" | "hole-cards-dealt" | "hand-settled" }>
+  | RecordedSettlement
   | { readonly type: "hole-cards-dealt"; readonly handId: number; readonly hands: readonly { readonly seatId: SeatId; readonly cards: readonly (Card | null)[] }[] }
 type AttemptIdentity = { readonly handId: number; readonly actionVersion: number; readonly seatId: SeatId; readonly requestId: number }
 
@@ -24,7 +25,7 @@ export interface HandSummary {
   readonly board: readonly Card[]
   readonly showdown: Hands
   readonly allInSeats: readonly SeatId[]
-  readonly result: Pick<HandResult, "reason" | "pot" | "winners" | "awards">
+  readonly result: Pick<HandOutcome, "reason" | "pot" | "winners" | "awards">
   readonly finalStacks: Stacks
   readonly net: readonly { readonly seatId: SeatId; readonly amount: number }[]
 }
@@ -189,6 +190,8 @@ export class MatchHistory {
         const action = { ...event, street: hand.street }
         hand.actions[hand.street].push(action)
         this.#append({ ...action, requestId, source })
+      } else if (event.type === "hand-settled") {
+        this.#append({ ...event, result: headsUpOutcome(event.result) })
       } else this.#append(event)
 
       if ((event.type === "blind-posted" || event.type === "action-taken") && event.stack === 0 && event.amount > 0) {

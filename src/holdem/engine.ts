@@ -1,7 +1,11 @@
 import { bestFive, compareHands, shuffleDeck, validateDeck, type Card, type HandValue } from "./cards"
+import { partitionPots, splitPot, type ChipAmount, type Pot, type PotResult } from "./pots"
+
+export type { Pot, PotResult } from "./pots"
 
 export type SeatId = string
 export type Street = "preflop" | "flop" | "turn" | "river"
+export type SeatStatus = "active" | "folded" | "all-in" | "eliminated"
 
 export type Action =
   | { readonly type: "fold" | "check" | "call" }
@@ -27,14 +31,16 @@ interface SeatStack {
 }
 
 export interface MatchOptions {
-  readonly players: readonly [SeatStack, SeatStack]
+  readonly players: readonly SeatStack[]
+  readonly maxHands?: number | null
   readonly blinds?: { readonly small: number; readonly big: number }
   readonly random?: () => number
   /** Full deck in draw order, reused for each hand when supplied. */
   readonly deck?: readonly Card[]
 }
 
-interface PlayerSnapshot extends SeatStack {
+export interface PlayerSnapshot extends SeatStack {
+  readonly status: SeatStatus
   readonly streetContribution: number
   readonly contribution: number
   readonly holeCards: readonly Card[]
@@ -45,12 +51,7 @@ interface SeatCards {
   readonly cards: readonly Card[]
 }
 
-interface ChipAmount {
-  readonly seatId: SeatId
-  readonly amount: number
-}
-
-export type HandResult = {
+export type HandOutcome = {
   readonly pot: number
   readonly winners: readonly SeatId[]
   readonly awards: readonly ChipAmount[]
@@ -59,10 +60,31 @@ export type HandResult = {
   | { readonly reason: "showdown"; readonly hands: readonly (SeatCards & { readonly value: HandValue })[] }
 )
 
+export interface PlayerSettlement extends SeatStack {
+  readonly startingStack: number
+  readonly net: number
+  readonly status: SeatStatus
+}
+
+export type HandResult = HandOutcome & {
+  readonly pots: readonly PotResult[]
+  readonly players: readonly PlayerSettlement[]
+  readonly eliminatedSeats: readonly SeatId[]
+}
+
+export interface MatchResult {
+  readonly reason: "bust" | "hand-limit"
+  readonly rankings: readonly (SeatStack & { readonly rank: number })[]
+}
+
 interface HandSnapshot {
   readonly id: number
   readonly actionVersion: number
   readonly dealerSeat: SeatId
+  readonly smallBlindSeat: SeatId
+  readonly bigBlindSeat: SeatId
+  readonly participatingSeats: readonly SeatId[]
+  readonly currentBet: number
   readonly actingSeat: SeatId | null
   readonly street: Street
   readonly board: readonly Card[]
@@ -74,9 +96,10 @@ interface HandSnapshot {
 
 export interface MatchSnapshot {
   readonly blinds: { readonly small: number; readonly big: number }
-  readonly players: readonly [PlayerSnapshot, PlayerSnapshot]
+  readonly players: readonly PlayerSnapshot[]
   readonly hand: HandSnapshot | null
   readonly winner: SeatId | null
+  readonly result: MatchResult | null
 }
 
 type ChipMovement = ChipAmount & {
@@ -95,7 +118,7 @@ export type GameEvent = { readonly handId: number } & (
   | { readonly type: "board-revealed"; readonly street: Exclude<Street, "preflop">; readonly cards: readonly Card[] }
   | ({ readonly type: "uncalled-returned" } & ChipMovement)
   | { readonly type: "hand-settled"; readonly result: HandResult; readonly stacks: readonly SeatStack[] }
-  | { readonly type: "match-ended"; readonly winner: SeatId }
+  | { readonly type: "match-ended"; readonly winner: SeatId | null }
 )
 
 type Rejection = "hand-in-progress" | "match-ended" | "no-active-turn" | "stale-turn" | "wrong-seat" | "illegal-action"
@@ -104,32 +127,33 @@ export type Transition =
   | { readonly ok: true; readonly snapshot: MatchSnapshot; readonly events: readonly GameEvent[] }
   | { readonly ok: false; readonly reason: Rejection; readonly events: readonly [] }
 
-type SeatIndex = 0 | 1
-
 interface PlayerState {
   readonly seatId: SeatId
   stack: number
   contribution: number
   streetContribution: number
   holeCards: Card[]
+  status: SeatStatus
+  /** Current street price after this seat last checked, called, bet or raised. Blinds do not count as actions. */
+  actedAt: number | null
 }
 
 interface HandState {
   readonly id: number
-  readonly dealer: SeatIndex
+  readonly dealer: number
+  readonly smallBlind: number
+  readonly bigBlind: number
+  readonly participants: readonly number[]
+  readonly openingStacks: readonly number[]
   readonly deck: readonly Card[]
   nextCard: number
   actionVersion: number
-  acting: SeatIndex | null
-  pending: SeatIndex[]
+  acting: number | null
   street: Street
   board: Card[]
+  bet: number
   lastFullRaise: number
   result: HandResult | null
-}
-
-function opponent(seat: SeatIndex): SeatIndex {
-  return seat === 0 ? 1 : 0
 }
 
 function positiveChips(amount: number): boolean {
@@ -140,34 +164,42 @@ function rejected(reason: Rejection): Transition {
   return { ok: false, reason, events: [] }
 }
 
+function eligible({ status }: PlayerState) {
+  return status === "active" || status === "all-in"
+}
+
 export class HoldemEngine {
-  readonly #players: [PlayerState, PlayerState]
+  readonly #players: PlayerState[]
   readonly #blinds: NonNullable<MatchOptions["blinds"]>
   readonly #random: () => number
   readonly #deck?: readonly Card[]
+  readonly #maxHands: number | null
   #hand: HandState | null = null
   #winner: SeatId | null = null
+  #result: MatchResult | null = null
 
   constructor(options: MatchOptions) {
-    const [first, second] = options.players
-    if (options.players.length !== 2 || !first.seatId.trim() || !second.seatId.trim() || first.seatId === second.seatId) {
-      throw new RangeError("Expected two distinct, nonempty seat IDs")
+    const { players } = options
+    if (players.length < 2 || players.length > 6 || players.some(player => !player.seatId.trim())
+      || new Set(players.map(player => player.seatId)).size !== players.length) {
+      throw new RangeError("Expected two to six distinct, nonempty seat IDs")
     }
-    if (!positiveChips(first.stack) || !positiveChips(second.stack) || !positiveChips(first.stack + second.stack)) {
+    if (players.some(player => !positiveChips(player.stack)) || !positiveChips(players.reduce((sum, { stack }) => sum + stack, 0))) {
       throw new RangeError("Each seat must start with chips and the total must be a safe integer")
     }
     const { small, big } = options.blinds ?? { small: 5, big: 10 }
     if (!positiveChips(small) || !positiveChips(big) || small >= big) {
       throw new RangeError("Blinds must be positive integers with small < big")
     }
+    this.#maxHands = options.maxHands ?? null
+    if (this.#maxHands !== null && !positiveChips(this.#maxHands)) throw new RangeError("Hand limit must be a positive safe integer")
     if (options.deck) {
       validateDeck(options.deck)
       this.#deck = [...options.deck]
     }
-    const createPlayer = ({ seatId, stack }: SeatStack): PlayerState => ({
-      seatId, stack, contribution: 0, streetContribution: 0, holeCards: [],
-    })
-    this.#players = [createPlayer(first), createPlayer(second)]
+    this.#players = players.map(({ seatId, stack }) => ({
+      seatId, stack, contribution: 0, streetContribution: 0, holeCards: [], status: "active", actedAt: null,
+    }))
     this.#blinds = { small, big }
     this.#random = options.random ?? Math.random
   }
@@ -176,12 +208,17 @@ export class HoldemEngine {
     const hand = this.#hand
     return structuredClone({
       blinds: this.#blinds,
-      players: this.#players,
+      players: this.#players.map(({ actedAt: _actedAt, ...player }) => player),
       winner: this.#winner,
+      result: this.#result,
       hand: hand && {
         id: hand.id,
         actionVersion: hand.actionVersion,
         dealerSeat: this.#players[hand.dealer].seatId,
+        smallBlindSeat: this.#players[hand.smallBlind].seatId,
+        bigBlindSeat: this.#players[hand.bigBlind].seatId,
+        participatingSeats: hand.participants.map(seat => this.#players[seat].seatId),
+        currentBet: hand.acting === null ? 0 : this.#price(hand, hand.acting),
         actingSeat: hand.acting === null ? null : this.#players[hand.acting].seatId,
         street: hand.street,
         board: hand.board,
@@ -195,38 +232,45 @@ export class HoldemEngine {
 
   startHand(): Transition {
     const previous = this.#hand
-    if (this.#winner !== null) return rejected("match-ended")
+    if (this.#result) return rejected("match-ended")
     if (previous && !previous.result) return rejected("hand-in-progress")
 
-    const dealer = previous ? opponent(previous.dealer) : 0
-    const bigBlind = opponent(dealer)
+    const participants = this.#players.flatMap(({ stack }, seat) => stack > 0 ? [seat] : [])
+    const nextLive = (seat: number) => this.#clockwiseAfter(seat).find(next => participants.includes(next))!
+    const headsUp = participants.length === 2
+    // With two players remaining, move the big blind first. This can leave the button
+    // on its previous seat when a three-handed small blind has just busted.
+    const headsUpBigBlind = headsUp && previous ? nextLive(previous.bigBlind) : undefined
+    const dealer = headsUpBigBlind === undefined
+      ? (previous ? nextLive(previous.dealer) : participants[0]) : nextLive(headsUpBigBlind)
+    const smallBlind = headsUp ? dealer : nextLive(dealer)
+    const bigBlind = headsUpBigBlind ?? nextLive(smallBlind)
     const hand: HandState = {
-      id: (previous?.id ?? 0) + 1,
-      dealer,
-      deck: this.#deck ?? shuffleDeck(this.#random),
-      nextCard: 0,
-      actionVersion: 0,
-      acting: null,
-      pending: [dealer, bigBlind],
-      street: "preflop",
-      board: [],
-      lastFullRaise: this.#blinds.big,
-      result: null,
+      id: (previous?.id ?? 0) + 1, dealer, smallBlind, bigBlind, participants,
+      openingStacks: this.#players.map(({ stack }) => stack),
+      deck: this.#deck ?? shuffleDeck(this.#random), nextCard: 0,
+      actionVersion: 0, acting: null, street: "preflop", board: [],
+      bet: this.#blinds.big, lastFullRaise: this.#blinds.big, result: null,
     }
     this.#hand = hand
+    for (const player of this.#players) {
+      player.holeCards = []
+      player.actedAt = null
+      player.status = player.stack > 0 ? "active" : "eliminated"
+    }
 
-    const smallPlayer = this.#players[dealer]
-    const bigPlayer = this.#players[bigBlind]
-    const events: GameEvent[] = [{ type: "hand-started", handId: hand.id, dealerSeat: smallPlayer.seatId }]
-    events.push({ type: "blind-posted", handId: hand.id, blind: "small", ...this.#commit(smallPlayer, Math.min(smallPlayer.stack, this.#blinds.small)) })
-    events.push({ type: "blind-posted", handId: hand.id, blind: "big", ...this.#commit(bigPlayer, Math.min(bigPlayer.stack, this.#blinds.big)) })
+    const events: GameEvent[] = [{ type: "hand-started", handId: hand.id, dealerSeat: this.#players[dealer].seatId }]
+    for (const [blind, seat] of [["small", smallBlind], ["big", bigBlind]] as const) {
+      const player = this.#players[seat]
+      events.push({ type: "blind-posted", handId: hand.id, blind, ...this.#commit(player, Math.min(player.stack, this.#blinds[blind])) })
+    }
 
-    // Deal one card at a time, starting off the button.
-    bigPlayer.holeCards = [hand.deck[0], hand.deck[2]]
-    smallPlayer.holeCards = [hand.deck[1], hand.deck[3]]
-    hand.nextCard = 4
-    events.push({ type: "hole-cards-dealt", handId: hand.id, hands: this.#seatCards() })
-    this.#advance(hand, events)
+    const dealOrder = this.#clockwiseAfter(dealer).filter(seat => participants.includes(seat))
+    for (let card = 0; card < 2; card++) {
+      for (const seat of dealOrder) this.#players[seat].holeCards.push(hand.deck[hand.nextCard++])
+    }
+    events.push({ type: "hole-cards-dealt", handId: hand.id, hands: this.#seatCards(participants) })
+    this.#advance(hand, bigBlind, events)
     return this.#accepted(events)
   }
 
@@ -242,81 +286,90 @@ export class HoldemEngine {
     const action = normalize(command.action, options)
     if (!action) return rejected("illegal-action")
 
-    const otherPlayer = this.#players[opponent(actor)]
+    const price = this.#price(hand, actor)
     const amount = "to" in action ? action.to - player.streetContribution
-      : action.type === "call" ? Math.min(player.stack, otherPlayer.streetContribution - player.streetContribution) : 0
-
+      : action.type === "call" ? Math.min(player.stack, price - player.streetContribution) : 0
     if ("to" in action) {
-      const previousBet = Math.max(player.streetContribution, otherPlayer.streetContribution)
-      hand.lastFullRaise = Math.max(hand.lastFullRaise, action.to - previousBet)
-      hand.pending = [opponent(actor)]
-    } else {
-      hand.pending = hand.pending.filter((seat) => seat !== actor)
+      const increment = action.to - hand.bet
+      if (increment >= hand.lastFullRaise) hand.lastFullRaise = increment
+      hand.bet = action.to
     }
+    player.actedAt = "to" in action ? action.to : price
+    if (action.type === "fold") player.status = "folded"
 
     const events: GameEvent[] = [{
       type: "action-taken", handId: hand.id, actionVersion: hand.actionVersion, action, ...this.#commit(player, amount),
     }]
-    if (action.type === "fold") {
-      this.#returnUncalled(hand, events)
-      this.#settle(hand, events, [otherPlayer.seatId])
-    } else {
-      this.#advance(hand, events)
-    }
+    this.#advance(hand, actor, events)
     return this.#accepted(events)
   }
 
-  #legalActions(hand: HandState): LegalAction[] {
+  #clockwiseAfter(seat: number): number[] {
+    return this.#players.map((_, offset) => (seat + offset + 1) % this.#players.length)
+  }
+
+  #price(hand: HandState, acting: number): number {
+    if (this.#players.some((player, seat) => seat !== acting && player.status === "active")) return hand.bet
+    // A lone seat with chips can only match actual live wagers, even against a short big blind.
+    return this.#players.reduce((highest, player, index) =>
+      index !== acting && eligible(player) ? Math.max(highest, player.streetContribution) : highest, 0)
+  }
+
+  #legalActions(hand: HandState): readonly LegalAction[] {
     if (hand.acting === null) return []
     const player = this.#players[hand.acting]
-    const other = this.#players[opponent(hand.acting)]
-    const toCall = other.streetContribution - player.streetContribution
-    const legal: LegalAction[] = [{ type: "fold" }]
-
-    if (toCall > 0) legal.push({ type: "call", amount: Math.min(toCall, player.stack) })
-    else legal.push({ type: "check" })
-
-    const bet = Math.max(player.streetContribution, other.streetContribution)
+    const toCall = this.#price(hand, hand.acting) - player.streetContribution
+    const legal: LegalAction[] = [{ type: "fold" }, toCall > 0 ? { type: "call", amount: Math.min(toCall, player.stack) } : { type: "check" }]
+    const mayRaise = player.actedAt === null || hand.bet - player.actedAt >= hand.lastFullRaise
+    const canRespond = this.#players.some(other =>
+      other !== player && other.status === "active" && other.stack + other.streetContribution > hand.bet)
     const maxTo = player.streetContribution + player.stack
-    if (other.stack > 0 && maxTo > bet) {
-      // A short shove is the only legal amount when the full raise is unaffordable.
-      const minTo = maxTo - bet < hand.lastFullRaise ? maxTo : bet + hand.lastFullRaise
-      legal.push({ type: bet === 0 ? "bet" : "raise", minTo, maxTo })
-      legal.push({ type: "all-in", amount: player.stack })
+    if (mayRaise && canRespond && maxTo > hand.bet) {
+      const minTo = maxTo - hand.bet < hand.lastFullRaise ? maxTo : hand.bet + hand.lastFullRaise
+      legal.push({ type: hand.bet === 0 ? "bet" : "raise", minTo, maxTo }, { type: "all-in", amount: player.stack })
     } else if (player.stack <= toCall) {
       legal.push({ type: "all-in", amount: player.stack })
     }
     return legal
   }
 
-  #advance(hand: HandState, events: GameEvent[]) {
-    const [first, second] = this.#players
-    const allIn = first.stack === 0 ? 0 : second.stack === 0 ? 1 : null
-    if (allIn !== null) {
-      const remaining = opponent(allIn)
-      const player = this.#players[remaining]
-      if (player.stack > 0 && player.streetContribution < this.#players[allIn].streetContribution) {
-        this.#actNext(hand, events, remaining)
-      } else {
-        this.#showdown(hand, events)
-      }
+  #advance(hand: HandState, after: number, events: GameEvent[]) {
+    const live = hand.participants.filter(seat => eligible(this.#players[seat]))
+    if (live.length === 1) {
+      this.#finishHand(hand, live, events)
       return
     }
 
-    if (hand.pending.length === 0) {
-      if (hand.street === "river") {
-        this.#showdown(hand, events)
-        return
+    const able = live.filter(seat => this.#players[seat].status === "active")
+    if (able.length < 2) {
+      const sole = able[0]
+      if (sole !== undefined && this.#players[sole].streetContribution < this.#price(hand, sole)) this.#actNext(hand, events, sole)
+      else this.#finishHand(hand, live, events)
+      return
+    }
+
+    const next = this.#clockwiseAfter(after).find(seat => {
+      const player = this.#players[seat]
+      return player.status === "active" && (player.actedAt === null || player.streetContribution < hand.bet)
+    })
+    if (next !== undefined) {
+      this.#actNext(hand, events, next)
+    } else if (hand.street === "river") {
+      this.#finishHand(hand, live, events)
+    } else {
+      for (const player of this.#players) {
+        player.streetContribution = 0
+        player.actedAt = null
       }
-      for (const player of this.#players) player.streetContribution = 0
+      hand.bet = 0
       hand.lastFullRaise = this.#blinds.big
       this.#revealNextStreet(hand, events)
-      hand.pending = [opponent(hand.dealer), hand.dealer]
+      const first = this.#clockwiseAfter(hand.dealer).find(seat => this.#players[seat].status === "active")!
+      this.#actNext(hand, events, first)
     }
-    this.#actNext(hand, events, hand.pending[0])
   }
 
-  #actNext(hand: HandState, events: GameEvent[], seat: SeatIndex) {
+  #actNext(hand: HandState, events: GameEvent[], seat: number) {
     hand.acting = seat
     hand.actionVersion++
     events.push({ type: "acting-seat-changed", handId: hand.id, seatId: this.#players[seat].seatId, actionVersion: hand.actionVersion })
@@ -333,50 +386,84 @@ export class HoldemEngine {
     events.push({ type: "board-revealed", handId: hand.id, street, cards })
   }
 
-  #showdown(hand: HandState, events: GameEvent[]) {
-    this.#returnUncalled(hand, events)
-    const tabled = this.#seatCards()
-    events.push({ type: "hole-cards-revealed", handId: hand.id, hands: tabled })
-    while (hand.street !== "river") this.#revealNextStreet(hand, events)
-
-    const hands = tabled.map(({ seatId, cards }) => ({ seatId, cards, value: bestFive([...cards, ...hand.board]) }))
-    const [first, second] = hands
-    const comparison = compareHands(first.value, second.value)
-    const winners = comparison === 0 ? [first.seatId, second.seatId] : [comparison > 0 ? first.seatId : second.seatId]
-    this.#settle(hand, events, winners, hands)
-  }
-
-  #returnUncalled(hand: HandState, events: GameEvent[]) {
-    const [first, second] = this.#players
-    const difference = first.contribution - second.contribution
-    if (difference === 0) return
-    const player = difference > 0 ? first : second
-    const amount = Math.abs(difference)
-    player.stack += amount
-    player.contribution -= amount
-    player.streetContribution -= amount
-    events.push({ type: "uncalled-returned", handId: hand.id, ...this.#movement(player, amount) })
-  }
-
-  #settle(hand: HandState, events: GameEvent[], winners: SeatId[], hands?: Extract<HandResult, { reason: "showdown" }>["hands"]) {
-    const pot = this.#pot()
-    const share = pot / winners.length
-    const awards = winners.map((seatId) => ({ seatId, amount: share }))
-    for (const player of this.#players) {
-      if (winners.includes(player.seatId)) player.stack += share
-      player.contribution = 0
-      player.streetContribution = 0
+  #finishHand(hand: HandState, live: readonly number[], events: GameEvent[]) {
+    const { pots, refund } = partitionPots(this.#players.map(player => ({
+      seatId: player.seatId, contribution: player.contribution, eligible: eligible(player),
+    })))
+    if (refund) {
+      const player = this.#players.find(({ seatId }) => seatId === refund.seatId)!
+      player.stack += refund.amount
+      player.contribution -= refund.amount
+      player.streetContribution -= refund.amount
+      if (player.status === "all-in") player.status = "active"
+      events.push({ type: "uncalled-returned", handId: hand.id, ...this.#movement(player, refund.amount) })
     }
-    hand.acting = null
-    hand.pending = []
-    hand.result = hands ? { reason: "showdown", pot, winners, awards, hands } : { reason: "fold", pot, winners, awards }
-    events.push({
-      type: "hand-settled", handId: hand.id, result: hand.result,
-      stacks: this.#players.map(({ seatId, stack }) => ({ seatId, stack })),
+    if (live.length === 1) {
+      this.#settle(hand, pots, events)
+    } else {
+      const tabled = this.#seatCards(live)
+      events.push({ type: "hole-cards-revealed", handId: hand.id, hands: tabled })
+      while (hand.street !== "river") this.#revealNextStreet(hand, events)
+      const hands = tabled.map(({ seatId, cards }) => ({ seatId, cards, value: bestFive([...cards, ...hand.board]) }))
+      this.#settle(hand, pots, events, hands)
+    }
+  }
+
+  #settle(hand: HandState, pots: readonly Pot[], events: GameEvent[], hands?: Extract<HandOutcome, { reason: "showdown" }>["hands"]) {
+    const pot = this.#pot()
+    const values = new Map(hands?.map(({ seatId, value }) => [seatId, value]))
+    const clockwise = this.#clockwiseAfter(hand.dealer).map(seat => this.#players[seat].seatId)
+    const totals = new Map<SeatId, number>()
+    const resolved = pots.map(entry => {
+      const winners: SeatId[] = []
+      for (const seat of entry.eligibleSeats) {
+        const comparison = hands && winners.length ? compareHands(values.get(seat)!, values.get(winners[0])!) : 1
+        if (comparison > 0) winners.length = 0
+        if (comparison >= 0) winners.push(seat)
+      }
+      const result = splitPot(entry, winners, clockwise)
+      for (const { seatId, amount } of result.awards) totals.set(seatId, (totals.get(seatId) ?? 0) + amount)
+      return result
     })
 
-    if (this.#players.some(({ stack }) => stack === 0)) {
-      this.#winner = this.#players[0].stack > 0 ? this.#players[0].seatId : this.#players[1].seatId
+    const awards: ChipAmount[] = []
+    const eliminatedSeats: SeatId[] = []
+    const players = this.#players.map((player, index): PlayerSettlement => {
+      const { seatId } = player
+      const amount = totals.get(seatId)
+      if (amount !== undefined) {
+        awards.push({ seatId, amount })
+        player.stack += amount
+      }
+      player.contribution = 0
+      player.streetContribution = 0
+      const startingStack = hand.openingStacks[index]
+      if (player.stack === 0) {
+        player.status = "eliminated"
+        if (startingStack > 0) eliminatedSeats.push(seatId)
+      } else if (player.status === "all-in") {
+        player.status = "active"
+      }
+      return { seatId, stack: player.stack, startingStack, net: player.stack - startingStack, status: player.status }
+    })
+    hand.acting = null
+    const outcome = { pot, awards, winners: awards.map(award => award.seatId), pots: resolved, players, eliminatedSeats }
+    hand.result = hands ? { ...outcome, reason: "showdown", hands } : { ...outcome, reason: "fold" }
+    events.push({
+      type: "hand-settled", handId: hand.id, result: hand.result,
+      stacks: players.map(({ seatId, stack }) => ({ seatId, stack })),
+    })
+
+    const survivors = players.filter(({ stack }) => stack > 0)
+    if (survivors.length === 1 || hand.id === this.#maxHands) {
+      this.#winner = survivors.length === 1 ? survivors[0].seatId : null
+      const descending = [...players].sort((first, second) => second.stack - first.stack)
+      let rank = 0
+      const rankings = descending.map(({ seatId, stack }, index) => {
+        if (index === 0 || descending[index - 1].stack !== stack) rank = index + 1
+        return { seatId, stack, rank }
+      })
+      this.#result = { reason: this.#winner === null ? "hand-limit" : "bust", rankings }
       events.push({ type: "match-ended", handId: hand.id, winner: this.#winner })
     }
   }
@@ -385,6 +472,7 @@ export class HoldemEngine {
     player.stack -= amount
     player.contribution += amount
     player.streetContribution += amount
+    if (player.stack === 0) player.status = "all-in"
     return this.#movement(player, amount)
   }
 
@@ -393,11 +481,11 @@ export class HoldemEngine {
   }
 
   #pot(): number {
-    return this.#players[0].contribution + this.#players[1].contribution
+    return this.#players.reduce((sum, { contribution }) => sum + contribution, 0)
   }
 
-  #seatCards(): SeatCards[] {
-    return this.#players.map(({ seatId, holeCards }) => ({ seatId, cards: holeCards }))
+  #seatCards(seats: readonly number[]): SeatCards[] {
+    return seats.map(seat => ({ seatId: this.#players[seat].seatId, cards: this.#players[seat].holeCards }))
   }
 
   #accepted(events: GameEvent[]): Transition {
