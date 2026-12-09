@@ -31,10 +31,12 @@ export function ActionPanel(props: {
   const recording = () => {
     const info = props.state.recording
     if (info?.status === "error") return "REC Error"
+    if (info?.status === "unsupported") return "REC Unavailable"
     return info?.mode === "full" ? "REC Full" : info?.mode === "public" ? "REC Public" : "REC Off"
   }
   const recordLocation = () => {
     const info = props.state.recording
+    if (info?.status === "unsupported") return info.message
     if (info?.status === "saved") return `Saved · ${info.path}`
     if (info?.status === "error") return info.path ? `Incomplete · ${info.path}` : "Recording unavailable"
     return info?.mode && info.mode !== "off" ? "Saving record…" : ""

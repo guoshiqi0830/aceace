@@ -1,4 +1,4 @@
-import type { Action, ActionInput, HoldemEngine, SeatId, Submission, Transition } from "../holdem/engine"
+import type { Action, ActionInput, HoldemEngine, MatchResult, SeatId, Submission, Transition } from "../holdem/engine"
 import { AgentError, isTimeoutMs, readTokenUsage, type AgentDecision, type DecisionFailure, type PlayerAgent, type ProviderIssue, type TokenUsage } from "./agent"
 import { MatchHistory } from "./match-history"
 import { MatchRecorder, type RecordingOptions } from "./match-recorder"
@@ -8,9 +8,9 @@ import { RecordRedactor, type DecisionTraceSink, type RecordedReply, type Strate
 import type { MemorySettings } from "./memory-settings"
 import { observePlayer, projectEvents, projectTable, type PlayerObservation, type TableView, type Viewpoint, type VisibleGameEvent } from "./views"
 
-export type GamePhase = "ready" | "presenting" | "player" | "agent" | "settling" | "between-hands" | "match-ended" | "exited"
+export type GamePhase = "ready" | "presenting" | "player" | "agent" | "settling" | "between-hands" | "human-eliminated" | "match-ended" | "exited"
 export type Playback = "manual" | "playing" | "paused" | "stepping"
-export type EndReason = "bust" | "hand-limit"
+export type EndReason = MatchResult["reason"]
 
 export interface TurnIdentity extends Omit<Submission, "action"> {
   readonly matchId: number
@@ -66,6 +66,7 @@ export interface GameState {
   readonly completedHands: number
   readonly maxHands: number | null
   readonly endReason: EndReason | null
+  readonly result: MatchResult | null
   readonly decisions: readonly DecisionRecord[]
   readonly recording?: RecordingStatus
 }
@@ -84,7 +85,7 @@ export interface DecisionWait {
 
 interface GameOptions {
   readonly createEngine: () => HoldemEngine
-  readonly seats: readonly [SeatController, SeatController]
+  readonly seats: readonly SeatController[]
   readonly maxHands?: number | null
   readonly clock?: GameClock
   readonly actionDelayMs?: number
@@ -152,28 +153,31 @@ export class GameController {
   #batchId = 0
   #requestId = 0
   #viewportAvailable = true
+  readonly #initialViewpoint: Viewpoint
+  readonly #seats: readonly SeatController[]
 
   constructor(private readonly options: GameOptions) {
-    const humans = options.seats.filter(({ type }) => type === "human")
-    if (options.seats.length !== 2 || new Set(options.seats.map(({ seatId }) => seatId)).size !== 2 || humans.length > 1) {
-      throw new Error("Configure two distinct seats with at most one human")
+    this.#seats = options.seats.map(seat => seat.type === "human" ? { ...seat } : { ...seat, memory: seat.memory && { ...seat.memory } })
+    const humans = this.#seats.filter(({ type }) => type === "human")
+    const ids = this.#seats.map(({ seatId }) => seatId)
+    if (ids.length < 2 || ids.length > 6 || ids.some(id => !id.trim()) || new Set(ids).size !== ids.length || humans.length > 1) {
+      throw new Error("Configure two to six distinct seats with at most one human")
     }
     const maxHands = options.maxHands ?? null
     if (maxHands !== null && (!Number.isSafeInteger(maxHands) || maxHands < 1)) throw new RangeError("Invalid maximum hands")
-    for (const seat of options.seats) {
-      if (seat.type === "agent" && !isTimeoutMs(seat.timeoutMs)) {
-        throw new RangeError("Invalid agent timeout")
-      }
-    }
+    const agents = this.#seats.filter(seat => seat.type === "agent")
+    if (new Set(agents.map(seat => seat.agent)).size !== agents.length) throw new Error("Create a separate agent for each seat")
+    if (agents.some(seat => !isTimeoutMs(seat.timeoutMs))) throw new RangeError("Invalid agent timeout")
     this.#clock = options.clock ?? realClock
+    this.#initialViewpoint = humans.length ? { kind: "player", seatId: humans[0].seatId } : { kind: "spectator" }
     this.#state = {
       matchId: 0, phase: "ready", table: null, batch: null,
-      viewpoint: humans.length ? { kind: "player", seatId: humans[0].seatId } : { kind: "spectator" },
-      seats: options.seats.map(seat => ({ seatId: seat.seatId, name: seat.name, type: seat.type,
+      viewpoint: this.#initialViewpoint,
+      seats: this.#seats.map(seat => ({ seatId: seat.seatId, name: seat.name, type: seat.type,
         ...(seat.type === "agent" ? { modelId: seat.modelId, memoryEnabled: seat.memory?.enabled } : {}),
       })),
       playback: humans.length ? "manual" : "playing", thinking: false, confirmLobby: false,
-      completedHands: 0, maxHands, endReason: null, decisions: [],
+      completedHands: 0, maxHands, endReason: null, result: null, decisions: [],
     }
   }
 
@@ -197,8 +201,8 @@ export class GameController {
     return true
   }
 
-  inspectionHistory() {
-    return this.canInspect() ? this.#history?.decisions() ?? [] : []
+  inspectionHistory(seatId?: SeatId) {
+    return this.canInspect() ? this.#history?.decisions(seatId) ?? [] : []
   }
 
   inspectDecision(requestId: number) {
@@ -217,7 +221,7 @@ export class GameController {
   updateStrategy(seatId: SeatId, prompt: string): StrategyVersion | undefined {
     if (!this.canEditStrategy(seatId)) return
     this.#redactor.validateStrategy(prompt)
-    const seat = this.options.seats.find(entry => entry.seatId === seatId)
+    const seat = this.#seats.find(entry => entry.seatId === seatId)
     if (seat?.type === "agent") seat.agent.validateStrategy?.(prompt)
     const hand = this.#state.table?.hand
     const effectiveFrom = hand?.actingSeat === seatId ? { handId: hand.id, actionVersion: hand.actionVersion } : undefined
@@ -252,24 +256,26 @@ export class GameController {
   startMatch(): boolean {
     if (this.#state.phase !== "ready") return false
     const redactor = new RecordRedactor([...(this.options.traceSecrets ?? []), ...(this.options.recording?.secrets ?? [])])
-    for (const seat of this.options.seats) {
+    for (const seat of this.#seats) {
       if (seat.type === "agent") redactor.validateStrategy(seat.agent.modelInfo?.strategyPrompt ?? "")
     }
     const engine = this.options.createEngine()
     const initial = engine.getSnapshot()
-    if (!initial.players.every(({ seatId }) => this.options.seats.some((seat) => seat.seatId === seatId))) {
+    if (initial.players.length !== this.#seats.length || !initial.players.every(({ seatId }) => this.#seats.some((seat) => seat.seatId === seatId))) {
       throw new Error("Configured seats must match engine seats")
     }
+    if (this.options.maxHands !== undefined && engine.maxHands !== this.options.maxHands) engine.setHandLimit(this.options.maxHands)
     const first = engine.startHand()
     if (!first.ok) return false
     this.#engine = engine
     this.#state = {
-      ...this.#state, matchId: ++lastMatchId, completedHands: 0, endReason: null, decisions: [], recording: undefined,
-      playback: this.#state.viewpoint.kind === "player" ? "manual" : this.#viewportAvailable ? "playing" : "paused",
+      ...this.#state, matchId: ++lastMatchId, completedHands: 0, endReason: null, result: null, decisions: [], recording: undefined,
+      viewpoint: this.#initialViewpoint, maxHands: engine.maxHands,
+      playback: this.#initialViewpoint.kind === "player" ? "manual" : this.#viewportAvailable ? "playing" : "paused",
     }
     this.#redactor = redactor
     this.#history = new MatchHistory(initial, this.#state.seats, this.#state.maxHands, strategy => redactor.strategy(strategy))
-    for (const seat of this.options.seats) {
+    for (const seat of this.#seats) {
       const model = seat.type === "agent" ? seat.agent.modelInfo : undefined
       if (model) this.#history.startStrategy(seat.seatId, model.strategyPrompt ?? "")
     }
@@ -293,10 +299,27 @@ export class GameController {
     const { batch, table, matchId, viewpoint, playback, endReason } = this.#state
     if (!batch || !table || identity.matchId !== matchId || identity.batchId !== batch.batchId) return false
     const turn = identifyTurn(table, matchId)
-    const phase = endReason !== null ? "match-ended" : !turn ? "between-hands"
+    const humanEliminated = viewpoint.kind === "player"
+      && table.players.some(player => player.seatId === viewpoint.seatId && player.status === "eliminated")
+    const phase = endReason !== null ? "match-ended" : humanEliminated ? "human-eliminated" : !turn ? "between-hands"
       : viewpoint.kind === "player" && turn.seatId === viewpoint.seatId ? "player" : "agent"
     this.#publish({ ...this.#state, phase, batch: null, playback: playback === "stepping" ? "paused" : playback })
     this.#queueProgress()
+    return true
+  }
+
+  continueWatching(): boolean {
+    const { phase, table, confirmLobby } = this.#state
+    if (phase !== "human-eliminated" || !table || !this.#engine || confirmLobby) return false
+    const viewpoint = { kind: "spectator" } as const
+    this.#publish({ ...this.#state, phase: "between-hands", viewpoint, playback: "paused",
+      table: projectTable(this.#engine.getSnapshot(), viewpoint, table.history) })
+    return true
+  }
+
+  endAfterElimination(): boolean {
+    if (this.#state.phase !== "human-eliminated") return false
+    this.leaveMatch()
     return true
   }
 
@@ -358,9 +381,15 @@ export class GameController {
     this.#recorder = undefined
     const options = this.options.recording
     if (!options || options.mode === "off") return
-    const codex = this.options.seats.some(seat => seat.type === "agent" && seat.agent instanceof CodexAgent)
+    if (this.#seats.length > 2) {
+      this.#state = { ...this.#state, recording: {
+        mode: options.mode, status: "unsupported", message: "Disk recording is unavailable for multiplayer matches",
+      } }
+      return
+    }
+    const codex = this.#seats.some(seat => seat.type === "agent" && seat.agent instanceof CodexAgent)
     const mode = options.mode === "full" && codex ? "public" : options.mode
-    const seats = options.seats ?? (() => this.options.seats.map(seat => {
+    const seats = options.seats ?? (() => this.#seats.map(seat => {
       const { seatId, name, type } = seat
       if (type === "human") return { seatId, name, type }
       const model = seat.agent.modelInfo
@@ -421,7 +450,7 @@ export class GameController {
       return
     }
     const turn = identifyTurn(table, matchId)
-    const seat = this.options.seats.find((seat) => seat.seatId === turn?.seatId)
+    const seat = this.#seats.find((seat) => seat.seatId === turn?.seatId)
     if (!turn || seat?.type !== "agent") return
     const observation = observePlayer(this.#engine.getSnapshot(), turn.seatId, table.history)
     if (!observation) return
@@ -467,8 +496,8 @@ export class GameController {
   #publishTransition(transition: Transition, before: TableView, record?: Omit<DecisionRecord, "action">,
     evidence?: { candidate: Action | null; response?: RecordedReply; providerIssue?: ProviderIssue }): boolean {
     if (!transition.ok) return false
-    const { matchId, viewpoint, maxHands } = this.#state
-    const events = projectEvents(transition.events, viewpoint, before.hand?.street ?? "preflop")
+    const { matchId, viewpoint } = this.#state
+    const events = projectEvents(transition.events, viewpoint, before.hand?.street ?? "preflop", this.#seats.length > 2)
     const sameHand = transition.snapshot.hand?.id === before.hand?.id
     const history = sameHand ? [...before.history] : []
     const decisions = sameHand ? [...this.#state.decisions] : []
@@ -479,7 +508,8 @@ export class GameController {
       }
     }
     const completedHands = this.#state.completedHands + Number(events.some(({ type }) => type === "hand-settled"))
-    const endReason = transition.snapshot.winner !== null ? "bust" : maxHands !== null && completedHands >= maxHands ? "hand-limit" : null
+    const { result } = transition.snapshot
+    const endReason = result?.reason ?? null
     const committed = events.find(event => event.type === "action-taken")
     if (record?.requestId !== undefined && committed) {
       const { promptTokens, completionTokens, reasoningTokens, totalTokens } = record.usage ?? {}
@@ -492,10 +522,10 @@ export class GameController {
           : record.source === "agent" || record.failure === "illegal-action" ? "parsed" : "not-parsed"),
       })
     }
-    this.#history?.accept(transition, endReason, record?.requestId, record?.source)
+    this.#history?.accept(transition, record?.requestId, record?.source)
     const table = projectTable(transition.snapshot, viewpoint, history)
     const batch = { matchId, batchId: ++this.#batchId, before, after: table, events }
-    this.#publish({ ...this.#state, table, batch, completedHands, endReason, decisions, thinking: false, phase: table.hand?.result ? "settling" : "presenting" })
+    this.#publish({ ...this.#state, table, batch, completedHands, endReason, result, decisions, thinking: false, phase: table.hand?.result ? "settling" : "presenting" })
     return true
   }
 

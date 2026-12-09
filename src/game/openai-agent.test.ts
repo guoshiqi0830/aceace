@@ -302,7 +302,8 @@ describe("Chat Completions adapter", () => {
       started.resolve()
       return new Response(new ReadableStream({ start: (stream) => stream.enqueue(new TextEncoder().encode('{"choices":')) }))
     })
-    const agent = new OpenAICompatibleAgent({ baseUrl: server.url.href, model: "slow" })
+    const createAgent = () => new OpenAICompatibleAgent({ baseUrl: server.url.href, model: "slow" })
+    const agent = createAgent()
     try {
       const abort = new AbortController()
       const decision = agent.decide(observation(), abort.signal)
@@ -311,7 +312,7 @@ describe("Chat Completions adapter", () => {
       await expect(decision).rejects.toMatchObject({ name: "AbortError" })
 
       started = Promise.withResolvers<void>()
-      const state = await play(agent, agent, 70)
+      const state = await play(agent, createAgent(), 70)
       await started.promise
       expect(state.decisions).toMatchObject([{ failure: "timeout", source: "fallback", action: { type: "fold" } }])
     } finally {
@@ -322,8 +323,8 @@ describe("Chat Completions adapter", () => {
   test("lets the engine reject invalid wager amounts and records the chosen fallback", async () => {
     const server = serve(() => completion('{"action":"raise","to":3}', { total_tokens: 7 }))
     try {
-      const agent = new OpenAICompatibleAgent({ baseUrl: server.url.href, model: "local" })
-      const state = await play(agent, agent)
+      const createAgent = () => new OpenAICompatibleAgent({ baseUrl: server.url.href, model: "local" })
+      const state = await play(createAgent(), createAgent())
       expect(state.decisions).toMatchObject([{ failure: "illegal-action", source: "fallback", usage: { totalTokens: 7 }, action: { type: "fold" } }])
     } finally {
       server.stop(true)

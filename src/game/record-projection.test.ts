@@ -4,7 +4,7 @@ import { standardDeck, type Card } from "../holdem/cards"
 import { defaultConfig } from "../config"
 import { MatchHistory } from "./match-history"
 import { captureMatchSetup, recordingSeats, type MatchSelection } from "./match-setup"
-import { publicRecord, publicSeat, safeRecordingMode } from "./record-projection"
+import { publicRecord, publicSeat, safeRecordingMode, versionOneRecord } from "./record-projection"
 
 const selection: MatchSelection = { mode: "human", firstPlayer: "local-bot", secondPlayer: "profile", maxHands: 1 }
 const seats = [
@@ -27,18 +27,18 @@ test("recording seats are detached and Public excludes strategy and connection d
 })
 
 test("Public projection hides deals even after a hand ends and preserves committed source only", () => {
-  const game = new HoldemEngine({ players: [{ seatId: "one", stack: 100 }, { seatId: "two", stack: 100 }] })
+  const game = new HoldemEngine({ maxHands: 1, players: [{ seatId: "one", stack: 100 }, { seatId: "two", stack: 100 }] })
   const history = new MatchHistory(game.getSnapshot(), seats, 1)
   const start = game.startHand()
   if (!start.ok) throw Error(start.reason)
-  history.accept(start, null)
+  history.accept(start)
   const hand = game.getSnapshot().hand!
   const command = { handId: hand.id, actionVersion: hand.actionVersion, seatId: hand.actingSeat! }
   history.decisionRequested({ ...command, requestId: 2 }, "private model")
   const done = game.submit({ ...command, action: { type: "fold" } })
   if (!done.ok) throw Error(done.reason)
-  history.accept(done, "hand-limit", 2, "fallback")
-  const publicEvents = history.snapshot().records.flatMap(record => publicRecord(record) ?? [])
+  history.accept(done, 2, "fallback")
+  const publicEvents = history.snapshot().records.flatMap(record => publicRecord(versionOneRecord(record)) ?? [])
   expect(publicEvents.find(record => record.type === "hole-cards-dealt")).toMatchObject({ hands: [{ cards: [null, null] }, { cards: [null, null] }] })
   expect(publicEvents.find(record => record.type === "action-taken")).toMatchObject({ source: "fallback", action: { type: "fold" } })
   expect(JSON.stringify(publicEvents)).not.toMatch(/requestId|private model|hole-cards-revealed/)
@@ -49,17 +49,17 @@ test("Public projection hides deals even after a hand ends and preserves committ
 test("recorder outcome uses the engine stacks for tie, bust and abandon", () => {
   function run(stacks: [number, number], actions: ActionInput[], reason: "hand-limit" | "bust" | null) {
     const front: Card[] = ["As", "Kh", "Ad", "Kd", "6c", "2s", "3d", "4h", "8c", "9s", "Tc", "Jd"]
-    const game = new HoldemEngine({ players: [{ seatId: "one", stack: stacks[0] }, { seatId: "two", stack: stacks[1] }],
+    const game = new HoldemEngine({ maxHands: reason === "hand-limit" ? 1 : null, players: [{ seatId: "one", stack: stacks[0] }, { seatId: "two", stack: stacks[1] }],
       deck: [...front, ...standardDeck().filter(card => !front.includes(card))] })
     const history = new MatchHistory(game.getSnapshot(), seats, null)
     const start = game.startHand()
     if (!start.ok) throw Error(start.reason)
-    history.accept(start, null)
-    actions.forEach((action, index) => {
+    history.accept(start)
+    actions.forEach(action => {
       const hand = game.getSnapshot().hand!
       const accepted = game.submit({ handId: hand.id, actionVersion: hand.actionVersion, seatId: hand.actingSeat!, action })
       if (!accepted.ok) throw Error(accepted.reason)
-      history.accept(accepted, index === actions.length - 1 ? reason : null)
+      history.accept(accepted)
     })
     if (!reason) history.abandon(game.getSnapshot())
     return history.snapshot().records.at(-1)

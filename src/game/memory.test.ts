@@ -37,9 +37,9 @@ function historyFixture(stack = 1000) {
     start() {
       const started = game.startHand()
       if (!started.ok) throw new Error(started.reason)
-      history.accept(started, null)
+      history.accept(started)
     },
-    play(action: ActionInput) { history.accept(submit(game, action), null) },
+    play(action: ActionInput) { history.accept(submit(game, action)) },
   }
 }
 

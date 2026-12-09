@@ -20,21 +20,22 @@ export function emptySeatStats(): SeatStats {
 }
 
 export function countHand(stats: SeatStats, seatId: SeatId, hand: HandSummary) {
+  if (!hand.participatingSeats.includes(seatId)) return
   const preflop = hand.actions.preflop.filter(action => action.seatId === seatId)
   stats.handsPlayed++
   stats.vpip += Number(preflop.some(action => action.amount > 0))
   stats.pfr += Number(preflop.some(action => action.action.type === "raise"))
-  stats.showdownCount += Number(hand.result.reason === "showdown")
+  stats.showdownCount += Number(hand.showdown.some(row => row.seatId === seatId))
   stats.allInCount += Number(hand.allInSeats.includes(seatId))
   for (const street of streets) {
-    const actions = hand.actions[street]
-    for (let i = 1; i < actions.length; i++) {
-      const current = actions[i]
-      const previous = actions[i - 1]
-      if (current.seatId === seatId && previous.seatId !== seatId && previous.action.type === "raise") {
+    let facingRaise = false
+    for (const action of hand.actions[street]) {
+      if (facingRaise && action.seatId === seatId) {
         stats.facingRaises++
-        stats.foldsToRaise += Number(current.action.type === "fold")
+        stats.foldsToRaise += Number(action.action.type === "fold")
+        facingRaise = false
       }
+      if (action.action.type === "raise") facingRaise = action.seatId !== seatId
     }
   }
 }
@@ -46,6 +47,7 @@ interface Rate {
 
 interface OpponentStats {
   readonly seatId: SeatId
+  readonly eliminated?: true
   readonly handsPlayed: number
   readonly vpip: Rate
   readonly pfr: Rate
@@ -69,7 +71,11 @@ interface RememberedHand {
   readonly actions: Partial<Record<Street, readonly RememberedAction[]>>
   readonly board: readonly Card[]
   readonly showdown?: HandSummary["showdown"]
-  readonly result: HandSummary["result"]
+  readonly result: Omit<HandSummary["result"], "pots"> & Partial<Pick<HandSummary["result"], "pots">>
+  readonly participatingSeats?: HandSummary["participatingSeats"]
+  readonly eliminatedSeats?: HandSummary["eliminatedSeats"]
+  readonly smallBlindSeat?: SeatId
+  readonly bigBlindSeat?: SeatId
   readonly net: HandSummary["net"]
 }
 
@@ -77,10 +83,11 @@ export interface SeatMemory {
   readonly completedHands: number
   readonly omittedHands: number
   readonly recentHands: readonly RememberedHand[]
-  readonly opponentStats?: OpponentStats
+  readonly opponentStats?: OpponentStats // Existing heads-up payload.
+  readonly opponentStatsBySeat?: Readonly<Record<SeatId, OpponentStats>>
 }
 
-function projectHand(hand: HandSummary, ownHoleCards: readonly Card[]): RememberedHand {
+function projectHand(hand: HandSummary, ownHoleCards: readonly Card[], multiplayer: boolean): RememberedHand {
   const actions: RememberedHand["actions"] = {}
   for (const street of streets) {
     if (!hand.actions[street].length) continue
@@ -88,42 +95,50 @@ function projectHand(hand: HandSummary, ownHoleCards: readonly Card[]): Remember
       seatId, action, amount, ...(amount > 0 && stack === 0 ? { allIn: true } : {}),
     }))
   }
+  const { pots, ...outcome } = hand.result
   return {
     handId: hand.handId, dealerSeat: hand.dealerSeat, startingStacks: hand.startingStacks, ownHoleCards,
     actions, board: hand.board, ...(hand.showdown.length ? { showdown: hand.showdown } : {}),
-    result: hand.result, net: hand.net,
+    result: multiplayer ? { ...outcome, pots } : outcome, net: hand.net,
+    ...(multiplayer ? {
+      participatingSeats: hand.participatingSeats, eliminatedSeats: hand.eliminatedSeats,
+      smallBlindSeat: hand.smallBlindSeat, bigBlindSeat: hand.bigBlindSeat,
+    } : {}),
   }
 }
 
 export function buildMemory(
   settings: MemorySettings, completedHands: number, recent: readonly { hand: HandSummary; ownHoleCards: readonly Card[] }[],
-  opponent: { seatId: SeatId; stats: SeatStats } | undefined,
+  opponents: readonly { seatId: SeatId; stats: SeatStats; eliminated: boolean }[],
 ): SeatMemory | undefined {
   if (!settings.enabled || completedHands === 0) return
-  const stats = opponent?.stats
-  const opponentStats: OpponentStats | undefined = settings.opponentStats && opponent && stats?.handsPlayed ? {
-    seatId: opponent.seatId, handsPlayed: stats.handsPlayed,
-    vpip: { count: stats.vpip, opportunities: stats.handsPlayed },
-    pfr: { count: stats.pfr, opportunities: stats.handsPlayed },
-    ...(stats.facingRaises ? { foldToRaise: { count: stats.foldsToRaise, opportunities: stats.facingRaises } } : {}),
-    showdownCount: stats.showdownCount, allInCount: stats.allInCount,
-  } : undefined
-  const memory = (recentHands: readonly RememberedHand[], stats?: OpponentStats): SeatMemory => ({
-    completedHands, omittedHands: completedHands - recentHands.length, recentHands, ...(stats ? { opponentStats: stats } : {}),
+  const multiplayer = opponents.length > 1
+  const rows: OpponentStats[] = settings.opponentStats ? opponents.filter(opponent => opponent.stats.handsPlayed > 0)
+    .map(({ seatId, stats, eliminated }) => ({
+      seatId, handsPlayed: stats.handsPlayed, ...(eliminated && multiplayer ? { eliminated: true as const } : {}),
+      vpip: { count: stats.vpip, opportunities: stats.handsPlayed },
+      pfr: { count: stats.pfr, opportunities: stats.handsPlayed },
+      ...(stats.facingRaises ? { foldToRaise: { count: stats.foldsToRaise, opportunities: stats.facingRaises } } : {}),
+      showdownCount: stats.showdownCount, allInCount: stats.allInCount,
+    })) : []
+  const memory = (recentHands: readonly RememberedHand[], stats: readonly OpponentStats[]): SeatMemory => ({
+    completedHands, omittedHands: completedHands - recentHands.length, recentHands,
+    ...(stats.length === 0 ? {} : multiplayer
+      ? { opponentStatsBySeat: Object.fromEntries(stats.map(row => [row.seatId, row])) }
+      : { opponentStats: stats[0] }),
   })
   const withinBudget = (candidate: SeatMemory) => JSON.stringify(candidate).length <= settings.maxHistoryChars
-  let includedStats = withinBudget(memory([], opponentStats)) ? opponentStats : undefined
+  let includedStats = withinBudget(memory([], rows)) ? rows : []
   let result = memory([], includedStats)
-  for (let index = recent.length - 1; index >= Math.max(0, recent.length - settings.recentHands); index--) {
-    const { hand, ownHoleCards } = recent[index]
-    const hands = [projectHand(hand, ownHoleCards), ...result.recentHands]
+  for (const { hand, ownHoleCards } of recent.slice(Math.max(0, recent.length - settings.recentHands)).reverse()) {
+    const hands = [projectHand(hand, ownHoleCards, multiplayer), ...result.recentHands]
     const withOlderHand = memory(hands, includedStats)
     if (withinBudget(withOlderHand)) {
       result = withOlderHand
-    } else if (result.recentHands.length === 0 && includedStats && withinBudget(memory(hands))) {
-      // Keep the latest hand if the aggregate is the only thing preventing it from fitting.
-      includedStats = undefined
-      result = memory(hands)
+    } else if (!multiplayer && result.recentHands.length === 0 && includedStats.length && withinBudget(memory(hands, []))) {
+      // Preserve the heads-up preference for the newest hand when both cannot fit.
+      includedStats = []
+      result = memory(hands, [])
     } else break
   }
   return structuredClone(result)

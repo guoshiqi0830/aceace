@@ -40,7 +40,7 @@ export function App(props: { initialConfig: LoadedConfig; onMatch?: (controller:
         seats, maxHands: setup.maxHands,
         traceSecrets: credentials.recordingSecrets(setup.seats.flatMap(seat => seat.type === "agent" && seat.model ? [seat.model] : [])),
         recording: { mode: config.game.recording ?? "public", seats: startedAt => recordingSeats(setup, seats, startedAt) },
-        createEngine: () => new HoldemEngine({ players: [{ seatId: seats[0].seatId, stack: 1000 }, { seatId: seats[1].seatId, stack: 1000 }] }),
+        createEngine: () => new HoldemEngine({ players: seats.map(({ seatId }) => ({ seatId, stack: 1000 })), maxHands: setup.maxHands }),
       })
       if (match.startMatch()) {
         props.onMatch?.(match)

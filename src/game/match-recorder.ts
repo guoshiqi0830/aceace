@@ -1,8 +1,8 @@
 import { mkdir, open, rename, unlink, type FileHandle } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
-import type { MatchRecord } from "./match-history"
-import { publicRecord, publicSeat, safeRecordingMode } from "./record-projection"
+import type { HistoryRecord, MatchRecord } from "./match-history"
+import { publicRecord, publicSeat, safeRecordingMode, versionOneRecord } from "./record-projection"
 import type { MatchMetadata, RecordedSeat, RecordingMode, RecordingStatus } from "./recording-types"
 import { RecordRedactor } from "./trace"
 
@@ -58,6 +58,7 @@ export class MatchRecorder {
     readonly onStatus: (info: RecordingStatus) => void = () => {},
     redactor = new RecordRedactor(options.secrets),
   ) {
+    if (started.seats.length !== 2) throw new Error("V1 recording requires two seats")
     const seats: readonly RecordedSeat[] = options.seats?.(started.at) ?? started.seats
     const mode = safeRecordingMode(options.mode, seats)
     if (mode === "off") throw new Error("Recording is disabled")
@@ -82,10 +83,11 @@ export class MatchRecorder {
 
   get status(): RecordingStatus { return this.#info }
 
-  append(record: MatchRecord) {
+  append(record: HistoryRecord) {
     if (this.#failed || this.#sealed || this.#ending) return
     // Both journals retain the original global sequence. Public has deliberate gaps.
-    const projected = this.mode === "public" ? publicRecord(record) : record
+    const legacy = versionOneRecord(record)
+    const projected = this.mode === "public" ? publicRecord(legacy) : legacy
     if (!projected) return
     this.#queue.push(projected.type === "match-started"
       ? { ...projected, seats: projected.seats.map(seat => ({ ...seat, name: this.redactor.text(seat.name).text })) }

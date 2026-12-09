@@ -342,7 +342,7 @@ test("fold animation frames retain the pot until the refund and award actually a
   second.calls[0].reply({ type: "fold" })
   await Promise.resolve()
   const batch = controller.getState().batch!
-  expect(batch.events.map(({ type }) => type)).toEqual(["action-taken", "uncalled-returned", "hand-settled"])
+  expect(batch.events.map(({ type }) => type)).toEqual(["action-taken", "uncalled-returned", "hand-settled", "match-ended"])
   const folded = applyVisibleEvent(batch.before, batch.events[0])
   expect(folded.hand?.pot).toBe(70)
   expect(folded.history.at(-1)).toMatchObject({ action: { type: "fold" }, seatId: "two" })

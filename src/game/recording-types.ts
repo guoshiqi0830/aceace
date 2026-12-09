@@ -3,7 +3,7 @@ import type { MemorySettings } from "./memory-settings"
 import type { RequestOptions } from "./model-config"
 
 export type RecordingMode = "off" | "public" | "full"
-export type RecordingStatus = { readonly mode: RecordingMode; readonly status: "off" | "recording" | "saving" | "saved" | "error"; readonly path?: string }
+export type RecordingStatus = { readonly mode: RecordingMode; readonly status: "off" | "recording" | "saving" | "saved" | "error" | "unsupported"; readonly path?: string; readonly message?: string }
 export type MatchStatus = "running" | "completed" | "abandoned" | "interrupted"
 export type RecordedStack = { readonly seatId: SeatId; readonly stack: number }
 export type FinalResult = (

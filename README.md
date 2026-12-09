@@ -29,7 +29,13 @@ bun run start
 
 首手沿用原有请求格式。之后记忆可包含已结算手牌的己方底牌、公开行动、公共牌、摊牌和结果。先用明确的字段生成结构化摘要，再从最早的手牌开始省略。当前观察、合法动作和完整的本手行动历史独立于这个预算。
 
-公开统计覆盖所有已结算手牌。VPIP 和 PFR 分母为已结算手数，分别按至少主动投入一次和至少加注一次计数。Fold to Raise 分母为在同街实际回应对手加注的次数，无样本时省略。Showdown Count 按进入摊牌的手数计数。All-in Count 按曾通过动作或盲注用尽该座位筹码的手数计数。
+公开统计累计所有已结算手牌。VPIP 和 PFR 分母为该座位实际参与的手数，分别统计翻牌前主动投入和加注，强制盲注不计入 VPIP。Fold to Raise 按座位对同街最新一次加注的首次回应计一次机会，其他人的跟注不影响机会，无样本时省略。Showdown Count 只统计该座位公开摊牌的手数。All-in Count 统计通过动作或盲注用尽筹码的手数。
+
+### 多人 Headless 对战
+
+控制器支持 2～6 个稳定座位。通过 `captureMatchSetup(config, { mode, playerIds, maxHands })` 按座位顺序选择 AI 档案，再用 `createMatchSeats` 创建座位。同一档案可重复选择，每个座位使用独立的 Agent 实例。 `human` 模式自动在首席加入人类玩家。多人淘汰后保留原座位，比赛继续到仅剩一名玩家或达到手数上限。人类淘汰并完成结算后，调用 `continueWatching()` 进入暂停的观战，或调用 `endAfterElimination()` 离开比赛。所有座位共用一份手牌历史，各自的模型记忆通过 `opponentStatsBySeat` 接收公开统计和自己的历史底牌。
+
+多人录制状态会提示不可写盘，内存历史、记忆和 Inspector 查询仍可用。大厅、牌桌、磁盘 V1 记录和回放目前使用双人模式。运行 `bun test src/game/multiplayer.test.ts` 可验证多人流程。
 
 ### AI Inspector
 

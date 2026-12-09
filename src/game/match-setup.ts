@@ -8,12 +8,15 @@ import { createModelAgent } from "./model-agent"
 import { httpRequestParameters } from "./model-config"
 import type { RecordedSeat } from "./recording-types"
 
-export interface MatchSelection {
+export type MatchSelection = {
   readonly mode: "human" | "spectator"
-  readonly firstPlayer: string
-  readonly secondPlayer: string
   readonly maxHands: number | null
-}
+} & (
+  | { readonly firstPlayer: string; readonly secondPlayer: string }
+  | { readonly playerIds: readonly string[] } // AI profiles in seat order; Play reserves the first seat for the human.
+)
+
+const seatIds = ["one", "two", "three", "four", "five", "six"] as const
 
 type SeatSetup = { type: "human"; name: string } | { type: "agent"; profile: PlayerProfile; model?: ModelConnection }
 
@@ -26,10 +29,12 @@ export function captureMatchSetup(config: GameConfig, selection: MatchSelection)
     return { type: "agent", profile, model }
   }
 
-  const seats: [SeatSetup, SeatSetup] = [
-    selection.mode === "human" ? { type: "human", name: config.human.name } : agent(selection.firstPlayer),
-    agent(selection.secondPlayer),
-  ]
+  const human = selection.mode === "human"
+  const ids = "playerIds" in selection ? selection.playerIds
+    : human ? [selection.secondPlayer] : [selection.firstPlayer, selection.secondPlayer]
+  const count = ids.length + Number(human)
+  if (count < 2 || count > seatIds.length) throw new Error("Choose two to six seats")
+  const seats: SeatSetup[] = human ? [{ type: "human", name: config.human.name }, ...ids.map(agent)] : ids.map(agent)
   return structuredClone({ seats, effects: config.game.effects, maxHands: selection.maxHands, mode: selection.mode })
 }
 
@@ -49,7 +54,7 @@ export function recordingSeats(setup: ReturnType<typeof captureMatchSetup>, seat
   })
 }
 
-export function createMatchSeats(setup: ReturnType<typeof captureMatchSetup>, credentials = new CredentialStore()): [SeatController, SeatController] {
+export function createMatchSeats(setup: ReturnType<typeof captureMatchSetup>, credentials = new CredentialStore()): SeatController[] {
   function seat(entry: SeatSetup, seatId: string): SeatController {
     if (entry.type === "human") return { ...entry, seatId }
     const { profile, model } = entry
@@ -60,9 +65,12 @@ export function createMatchSeats(setup: ReturnType<typeof captureMatchSetup>, cr
       memory: { ...(profile.memory ?? defaultMemory) }, agent: createModelAgent(config, credentials),
     }
   }
-  const first = seat(setup.seats[0], "one")
-  const second = seat(setup.seats[1], "two")
-  if (first.name !== second.name) return [first, second]
-  const local = first.name === localProfile.name && setup.seats.every(row => row.type === "agent" && row.profile.id === localProfile.id)
-  return [{ ...first, name: `${first.name} ${local ? "" : "#"}1` }, { ...second, name: `${second.name} ${local ? "" : "#"}2` }]
+  const seats = setup.seats.map((entry, index) => seat(entry, seatIds[index]))
+  const local = setup.seats.every(row => row.type === "agent" && row.profile.id === localProfile.id)
+  return seats.map((player, index) => {
+    const namesakes = seats.filter(other => other.name === player.name)
+    return namesakes.length === 1 ? player : { ...player,
+      name: `${player.name} ${local ? "" : "#"}${seats.slice(0, index + 1).filter(other => other.name === player.name).length}`,
+    }
+  })
 }

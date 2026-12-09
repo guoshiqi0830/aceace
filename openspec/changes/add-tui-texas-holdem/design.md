@@ -82,6 +82,14 @@ Live Inspector 通过比赛历史中的请求索引读取实际发送的应用�
 
 盲位、累计短全下和奇数筹码规则参考 [Poker TDA](https://www.pokertda.com/view-poker-tda-rules/) 与 [Robert’s Rules of Poker](https://homepokertourney.org/roberts-rules-of-poker.htm)。
 
+### 多人 Headless 对战（Phase 10 CP2）
+
+- 控制器校验配置与引擎使用同一座位集合，按引擎的 `actingSeat` 串行调度，以引擎结果停止比赛并保留排名。人类淘汰后，当前手先结算，再由用户选择终止或进入暂停的观战。
+- `streetBet` 是本街名义价位。短大盲时仍以足额大盲为名义价位。 `actingBetToMatch` 是行动者面对的有效累计投入目标，`actingCallAmount` 是按余额封顶的新增跟注额。 `currentBet` 保留原有有效价位语义。
+- 共享贡献分层计算提供当前已匹配及暂未匹配的筹码。 `ifCall` 仅加入当前行动者合法跟注的金额，逐层标明现有贡献者和仍在竞争的座位。暂时未匹配的筹码继续计入实际底池，最终返还由引擎完成。
+- 内存历史保留参与座位、大小盲、公开摊牌、分池分配、淘汰名单和排名。多人记忆使用 `opponentStatsBySeat` 保存逐席统计，并共享一份受单一字符预算限制的近期手牌。单挑保留 `opponentStats` 字段。强制盲注可计入全下，不能计为 VPIP。
+- Recorder 只在双人写盘时生成 V1 投影。多人对局请求录制时报告不可用，内存 Trace 继续采集。现有双人展示及回放保持原格式。
+
 ## Risks / Trade-offs
 
 - 模型兼容性和延迟随服务而异。首版使用非流式文本 JSON，验收覆盖可控的本地 HTTP 测试服务和可选的真实模型试跑。

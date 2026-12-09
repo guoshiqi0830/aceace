@@ -1,7 +1,7 @@
 import type { Action } from "../holdem/engine"
 import type { PlayerObservation } from "./views"
 
-const pokerInstructions = "Play one turn of heads-up no-limit Texas Hold'em with virtual chips. Choose a legal action from legalActions. "
+const pokerInstructions = "Play one turn of no-limit Texas Hold'em with virtual chips. Choose a legal action from legalActions. "
   + "Use fold, check, call, bet or raise. For bet and raise, to is your total contribution on this street, not the additional chips."
 
 export function buildPokerPrompt(observation: PlayerObservation, strategyPrompt?: string, nullableTo = false, explain = false) {
@@ -10,10 +10,14 @@ export function buildPokerPrompt(observation: PlayerObservation, strategyPrompt?
     ? ' Return one JSON action with to set to null for fold, check or call. Do not use tools.'
     : ' Return exactly one JSON object, such as {"action":"raise","to":120} or {"action":"check"}.'
       + (explain ? " No Markdown or surrounding prose." : " No Markdown or explanation.")
+  const tableRule = observation.players.length > 2
+    ? " Seats are listed clockwise. The observation identifies the dealer, small blind, big blind, and seats still contesting this hand. Active seats can act, all-in seats can win eligible layers without acting, folded seats cannot win, and eliminated seats no longer play. "
+      + "Pot layers show contributions, not final awards. In current and ifCall, matched layers have multiple contributors and eligibleSeats lists the live contributors to each layer. ifCall assumes only you contribute the legal toCall amount. Unmatched chips are part of the actual pot and may be matched or refunded later."
+    : ""
   const { memory, ...current } = observation
   const memoryRule = memory ? " Memory summarizes completed hands. Use it alongside the current observation and legal actions." : ""
   return {
-    protocol: pokerInstructions + strategyRule + memoryRule + format
+    protocol: pokerInstructions + tableRule + strategyRule + memoryRule + format
       + (explain ? " You may include a reason field with a brief decision rationale of up to 320 characters. Use null if omitted from a schema-required field." : ""),
     input: JSON.stringify(memory || strategyPrompt ? { strategyPrompt, memory, observation: current } : current),
   }

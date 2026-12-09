@@ -84,7 +84,14 @@ interface HandSnapshot {
   readonly smallBlindSeat: SeatId
   readonly bigBlindSeat: SeatId
   readonly participatingSeats: readonly SeatId[]
+  /** Legacy alias for the acting seat’s effective price, or zero with no actor. */
   readonly currentBet: number
+  /** Nominal wager on this street, including a full big blind when it is posted short. */
+  readonly streetBet: number
+  /** Effective total street contribution to match, before any stack cap. */
+  readonly actingBetToMatch: number | null
+  /** Additional chips the current seat can legally call with. */
+  readonly actingCallAmount: number
   readonly actingSeat: SeatId | null
   readonly street: Street
   readonly board: readonly Card[]
@@ -173,7 +180,7 @@ export class HoldemEngine {
   readonly #blinds: NonNullable<MatchOptions["blinds"]>
   readonly #random: () => number
   readonly #deck?: readonly Card[]
-  readonly #maxHands: number | null
+  #maxHands: number | null
   #hand: HandState | null = null
   #winner: SeatId | null = null
   #result: MatchResult | null = null
@@ -204,8 +211,19 @@ export class HoldemEngine {
     this.#random = options.random ?? Math.random
   }
 
+  get maxHands(): number | null { return this.#maxHands }
+
+  setHandLimit(maxHands: number | null): void {
+    if (this.#hand) throw new Error("Set the hand limit before starting the match")
+    if (maxHands !== null && !positiveChips(maxHands)) throw new RangeError("Hand limit must be a positive safe integer")
+    this.#maxHands = maxHands
+  }
+
   getSnapshot(): MatchSnapshot {
     const hand = this.#hand
+    const legalActions = hand ? this.#legalActions(hand) : []
+    const call = legalActions.find(action => action.type === "call")
+    const actingBetToMatch = hand && hand.acting !== null ? this.#price(hand, hand.acting) : null
     return structuredClone({
       blinds: this.#blinds,
       players: this.#players.map(({ actedAt: _actedAt, ...player }) => player),
@@ -218,13 +236,16 @@ export class HoldemEngine {
         smallBlindSeat: this.#players[hand.smallBlind].seatId,
         bigBlindSeat: this.#players[hand.bigBlind].seatId,
         participatingSeats: hand.participants.map(seat => this.#players[seat].seatId),
-        currentBet: hand.acting === null ? 0 : this.#price(hand, hand.acting),
+        currentBet: actingBetToMatch ?? 0,
+        streetBet: hand.result ? 0 : hand.bet,
+        actingBetToMatch,
+        actingCallAmount: call && "amount" in call ? call.amount : 0,
         actingSeat: hand.acting === null ? null : this.#players[hand.acting].seatId,
         street: hand.street,
         board: hand.board,
         pot: this.#pot(),
         lastFullRaise: hand.lastFullRaise,
-        legalActions: this.#legalActions(hand),
+        legalActions,
         result: hand.result,
       },
     })

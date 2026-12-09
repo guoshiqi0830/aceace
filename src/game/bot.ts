@@ -58,18 +58,23 @@ export class LocalBot implements PlayerAgent {
     if (this.delayMs > 0) await wait(this.delayMs, signal)
     signal.throwIfAborted()
 
-    const { legalActions, toCall, pot } = observation
+    const { legalActions, toCall } = observation
+    const opponents = observation.contendingSeats.length - 1
+    const playablePot = observation.players.length === 2 ? observation.pot :
+      (observation.pots.ifCall ?? observation.pots.current).matched
+        .filter(layer => layer.eligibleSeats.includes(observation.seatId))
+        .reduce((total, layer) => total + layer.amount, 0) - toCall
     const wager = legalActions.find((action) => "minTo" in action)
     const check = legalActions.some(({ type }) => type === "check")
-    const power = strength(observation)
+    const power = strength(observation) - Math.max(0, opponents - 1) * 0.035
     const roll = this.random()
     if (wager && power >= (check ? 0.46 : 0.65) && roll < power * 0.65) {
       const invested = observation.players.find(({ seatId }) => seatId === observation.seatId)!.streetContribution
-      const target = invested + toCall + Math.round(pot * (power >= 0.8 ? 0.7 : 0.45))
+      const target = invested + toCall + Math.round(Math.max(0, playablePot) * (power >= 0.8 ? 0.7 : 0.45))
       return { type: wager.type, to: Math.min(wager.maxTo, Math.max(wager.minTo, target)) }
     }
     if (check) return { type: "check" }
-    if (legalActions.some(({ type }) => type === "call") && power + (roll - 0.5) * 0.16 >= toCall / (pot + toCall) + 0.10) {
+    if (legalActions.some(({ type }) => type === "call") && power + (roll - 0.5) * 0.16 >= toCall / Math.max(toCall, playablePot + toCall) + 0.10) {
       return { type: "call" }
     }
     return { type: "fold" }

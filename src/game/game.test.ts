@@ -62,7 +62,7 @@ describe("player views and local bot", () => {
     const bot = observePlayer(call.snapshot, "bot", history)!
     expect(bot).toMatchObject({ seatId: "bot", dealerSeat: "human", street: "preflop", toCall: 0, pot: 20, history })
     expect(bot.holeCards).toEqual(["Kh", "Kd"])
-    expect(bot.players[0]).toEqual({ seatId: "human", stack: 990, contribution: 10, streetContribution: 10 })
+    expect(bot.players[0]).toEqual({ seatId: "human", stack: 990, contribution: 10, streetContribution: 10, status: "active" })
     expect(JSON.stringify(bot)).not.toMatch(/As|Ad|deck|random/)
     expect(projectTable(call.snapshot, humanView, []).hand?.legalActions).toEqual([])
     const cards = bot.holeCards as Card[]

@@ -1,4 +1,5 @@
-import type { MatchRecord } from "./match-history"
+import type { HistoryRecord, MatchRecord } from "./match-history"
+import { headsUpOutcome } from "./views"
 import type { RecordedSeat, RecordingMode } from "./recording-types"
 
 export function safeRecordingMode(mode: RecordingMode, seats: readonly RecordedSeat[]): RecordingMode {
@@ -7,6 +8,23 @@ export function safeRecordingMode(mode: RecordingMode, seats: readonly RecordedS
 
 export function publicSeat({ seatId, name, type }: RecordedSeat): RecordedSeat {
   return { seatId, name, type }
+}
+
+export function versionOneRecord(record: HistoryRecord): MatchRecord {
+  switch (record.type) {
+    case "hand-started": {
+      const { smallBlindSeat: _small, bigBlindSeat: _big, participatingSeats: _participants, ...legacy } = record
+      return legacy
+    }
+    case "hand-settled":
+      return { ...record, result: headsUpOutcome(record.result) }
+    case "match-ended": {
+      const { rankings: _rankings, ...legacy } = record
+      return legacy
+    }
+    default:
+      return record
+  }
 }
 
 export function publicRecord(record: MatchRecord): MatchRecord | undefined {

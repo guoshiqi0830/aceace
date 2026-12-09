@@ -457,3 +457,26 @@ test.each([2, 3, 4, 5, 6])("256 seeded %i-seat tables preserve bankroll, cards, 
     }
   }
 }, 20_000)
+
+test("separate odd pots split among different pairs, including winners with a net loss", () => {
+  const front: Card[] = [
+    "6h", "6c", "6d", "Kh", "6s", "7h", "Kc", "Qc", "Qh", "7s",
+    "Ac", "2d", "3d", "4h", "Ad", "5s", "Ah", "9c",
+  ]
+  const engine = table([11, 11, 22, 22, 22], front)
+  accepted(engine.startHand())
+  act(engine, "D", allIn)
+  act(engine, "E", call)
+  act(engine, "A", call)
+  act(engine, "B", call)
+  const { snapshot } = act(engine, "C", call)
+  expect(snapshot.hand?.result).toMatchObject({
+    pot: 88,
+    pots: [
+      { amount: 55, eligibleSeats: ["A", "B", "C", "D", "E"], winners: ["A", "B"], awards: [{ seatId: "A", amount: 27 }, { seatId: "B", amount: 28 }] },
+      { amount: 33, eligibleSeats: ["C", "D", "E"], winners: ["C", "D"], awards: [{ seatId: "C", amount: 17 }, { seatId: "D", amount: 16 }] },
+    ],
+    players: [{ seatId: "A", net: 16 }, { seatId: "B", net: 17 }, { seatId: "C", net: -5 }, { seatId: "D", net: -6 }, { seatId: "E", net: -22 }],
+    eliminatedSeats: ["E"],
+  })
+})
