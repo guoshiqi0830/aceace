@@ -2,7 +2,7 @@ import { CliRenderEvents, TextAttributes, type CliRendererFrameEvent } from "@op
 import { onResize, useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid"
 import { Show, batch, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { ActionPanel, actionPanelHeight } from "./action-panel"
-import { ArenaDetails, arenaRankingRows, potDetailRows } from "./arena-details"
+import { ArenaDetails, arenaRankingRows, potDetailRows, wrapDetailRows } from "./arena-details"
 import { TableFelt } from "./table-felt"
 import { HistoryPanel } from "./history-panel"
 import { Inspector } from "./inspector"
@@ -63,7 +63,7 @@ export function PokerTable(props: {
   const viewingHistory = historyOpen
   const historyRows = () => Math.max(1, dimensions().height - (compact() ? 1 : 2) - actionPanelHeight - 5)
   const hand = () => shown()?.hand
-  const potRows = () => shown() ? potDetailRows(shown()!) : []
+  const potRows = () => shown() ? wrapDetailRows(potDetailRows(shown()!), dimensions().width - 6) : []
   const potBodyRows = () => Math.max(1, dimensions().height - (compact() ? 1 : 2) - actionPanelHeight - 3)
 
   const motion = useTableMotion()

@@ -9,7 +9,8 @@ function layerRows(layers: PotView): string[] {
   return [...layers.matched.map(layer => ({ layer, label: "Matched" })), ...layers.unmatched.map(layer => ({ layer, label: "Unmatched" }))]
     .flatMap(({ label, layer }) => [
       `${label} ${chips(layer.amount)} · ${layer.from}–${layer.to} per seat`,
-      `  Contributed ${layer.contributors.join(" / ")} · Eligible now ${layer.eligibleSeats.join(" / ") || "–"}`,
+      `  Contributors ${layer.contributors.join(" / ")}`,
+      `  Eligible now ${layer.eligibleSeats.join(" / ") || "–"}`,
     ])
 }
 
@@ -21,7 +22,9 @@ export function potDetailRows(view: TableView): string[] {
     return [
       `${result.reason === "showdown" ? "Showdown" : "By fold"} · Total awarded ${chips(result.pot)}`,
       ...result.pots!.flatMap(pot => [
-        `${pot.id === 0 ? "Main pot" : `Side pot ${pot.id}`} · ${chips(pot.amount)} · Eligible ${pot.eligibleSeats.join(" / ")}`,
+        `${pot.id === 0 ? "Main pot" : `Side pot ${pot.id}`} · ${chips(pot.amount)}`,
+        `  Contributors ${pot.contributors.join(" / ")}`,
+        `  Eligible ${pot.eligibleSeats.join(" / ")}`,
         `  Paid ${pot.awards.map(row => `${row.seatId} +${chips(row.amount)}`).join(" / ")}`,
       ]),
       ...(result.players ?? []).filter(player => hand.positions?.participatingSeats.includes(player.seatId))
@@ -36,6 +39,25 @@ export function potDetailRows(view: TableView): string[] {
       ...layerRows(hand.ifCall.layers),
     ] : []),
   ]
+}
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+
+export function wrapDetailRows(rows: readonly string[], width: number): string[] {
+  const limit = Math.max(4, width)
+  return rows.flatMap(row => {
+    const lines: string[] = []
+    let line = ""
+    for (const { segment } of graphemes.segment(row)) {
+      if (Bun.stringWidth(line + segment) > limit) {
+        const space = line.lastIndexOf(" ")
+        if (space > 2) { lines.push(line.slice(0, space)); line = line.slice(space + 1) }
+        else { lines.push(line); line = "" }
+      }
+      line += segment
+    }
+    return [...lines, line.trimEnd()]
+  })
 }
 
 export function ArenaDetails(props: { title: string; rows: readonly string[]; offset?: number; limit?: number }) {

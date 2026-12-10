@@ -1,0 +1,99 @@
+{
+  "schemaVersion": 1,
+  "matchId": "c12d2287-4f4a-4651-8385-acee1fbc6079",
+  "recordingMode": "full",
+  "config": {
+    "mode": "spectator",
+    "seats": [
+      {
+        "seatId": "one",
+        "name": "The Shark",
+        "type": "agent",
+        "profileId": "fixture-one",
+        "provider": "openai-compatible",
+        "connectionId": "fixture",
+        "modelId": "mock-poker",
+        "timeoutMs": 5000,
+        "memory": {
+          "enabled": true,
+          "recentHands": 5,
+          "maxHistoryChars": 8000,
+          "opponentStats": true
+        },
+        "decisionRationale": true,
+        "requestOptions": {
+          "temperature": 0.1
+        },
+        "strategy": {
+          "version": 1,
+          "prompt": "Seek value with strong hands.",
+          "createdAt": 1796737111570
+        }
+      },
+      {
+        "seatId": "two",
+        "name": "The Rock",
+        "type": "agent",
+        "profileId": "fixture-two",
+        "provider": "openai-compatible",
+        "connectionId": "fixture",
+        "modelId": "mock-poker",
+        "timeoutMs": 5000,
+        "memory": {
+          "enabled": true,
+          "recentHands": 5,
+          "maxHistoryChars": 8000,
+          "opponentStats": true
+        },
+        "decisionRationale": true,
+        "requestOptions": {
+          "temperature": 0.1
+        },
+        "strategy": {
+          "version": 1,
+          "prompt": "Choose low-variance lines.",
+          "createdAt": 1796737111570
+        }
+      }
+    ],
+    "startingStacks": [
+      {
+        "seatId": "one",
+        "stack": 1000
+      },
+      {
+        "seatId": "two",
+        "stack": 1000
+      }
+    ],
+    "blinds": {
+      "small": 5,
+      "big": 10
+    },
+    "maxHands": 3
+  },
+  "startedAt": 1796737111570,
+  "endedAt": 1796737111600,
+  "lastSequence": 116,
+  "recordCount": 116,
+  "completedHands": 3,
+  "status": "completed",
+  "integrity": "complete",
+  "finalResult": {
+    "kind": "hand-limit",
+    "leader": "one",
+    "players": [
+      {
+        "seatId": "one",
+        "stack": 1010,
+        "net": 10
+      },
+      {
+        "seatId": "two",
+        "stack": 990,
+        "net": -10
+      }
+    ],
+    "pot": 0
+  }
+}

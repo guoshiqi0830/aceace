@@ -1,0 +1,1 @@
+V1 Public and Full are unchanged Phase 8 recordings of three hands played against a local mock HTTP service. The Full fixture includes a synthetic strategy and mock decisions. Neither file contains authentication credentials.

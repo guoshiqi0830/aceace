@@ -62,10 +62,14 @@ export function applyVisibleEvent(view: TableView, event: VisibleGameEvent): Tab
         ...view, hand: { ...hand, board: [...hand.board, ...event.cards], street: event.street, actingSeat: null, legalActions: [] },
         players: view.players.map((player) => ({ ...player, streetContribution: 0 })),
       }
-    case "acting-seat-changed":
-      return { ...view, hand: { ...hand, actionVersion: event.actionVersion, actingSeat: event.seatId,
-        legalActions: event.legalActions ?? [], ...(event.ifCall ? { ifCall: event.ifCall } : {}),
+    case "acting-seat-changed": {
+      const { ifCall: _previous, ...position } = hand
+      const amount = event.callAmount ?? 0
+      const ifCall = event.ifCall ?? (amount > 0 ? { seatId: event.seatId, amount, layers: potView(view.players, event.seatId, amount) } : undefined)
+      return { ...view, hand: { ...position, actionVersion: event.actionVersion, actingSeat: event.seatId,
+        legalActions: event.legalActions ?? [], ...(ifCall ? { ifCall } : {}),
       } }
+    }
     case "hand-settled":
       return {
         ...view, hand: { ...hand, result: event.result, pot: 0, actingSeat: null, legalActions: [],

@@ -4,7 +4,7 @@ import { standardDeck, type Card } from "../holdem/cards"
 import { defaultConfig } from "../config"
 import { MatchHistory } from "./match-history"
 import { captureMatchSetup, recordingSeats, type MatchSelection } from "./match-setup"
-import { publicRecord, publicSeat, safeRecordingMode, versionOneRecord } from "./record-projection"
+import { publicRecord, publicSeat, safeRecordingMode } from "./record-projection"
 
 const selection: MatchSelection = { mode: "human", firstPlayer: "local-bot", secondPlayer: "profile", maxHands: 1 }
 const seats = [
@@ -38,7 +38,7 @@ test("Public projection hides deals even after a hand ends and preserves committ
   const done = game.submit({ ...command, action: { type: "fold" } })
   if (!done.ok) throw Error(done.reason)
   history.accept(done, 2, "fallback")
-  const publicEvents = history.snapshot().records.flatMap(record => publicRecord(versionOneRecord(record)) ?? [])
+  const publicEvents = history.snapshot().records.flatMap(record => publicRecord(record) ?? [])
   expect(publicEvents.find(record => record.type === "hole-cards-dealt")).toMatchObject({ hands: [{ cards: [null, null] }, { cards: [null, null] }] })
   expect(publicEvents.find(record => record.type === "action-taken")).toMatchObject({ source: "fallback", action: { type: "fold" } })
   expect(JSON.stringify(publicEvents)).not.toMatch(/requestId|private model|hole-cards-revealed/)

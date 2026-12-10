@@ -351,7 +351,7 @@ test("fold animation frames retain the pot until the refund and award actually a
   expect(refunded.players.map(({ stack, streetContribution }) => [stack, streetContribution])).toEqual([[990, 10], [990, 10]])
   const finished = applyVisibleEvent(refunded, batch.events[2])
   expect(finished.players.map(({ stack, cards }) => [stack, cards])).toEqual([[1010, [null, null]], [990, [null, null]]])
-  expect(finished).toEqual(batch.after)
+  expect(applyVisibleEvent(finished, batch.events[3])).toEqual(batch.after)
   controller.exit()
 })
 

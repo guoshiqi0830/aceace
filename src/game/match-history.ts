@@ -10,9 +10,11 @@ import type { RecordedReply, SentDecision, StrategyVersion } from "./trace"
 
 type Stacks = readonly RecordedStack[]
 type Hands = Extract<GameEvent, { type: "hole-cards-dealt" }>["hands"]
-type PokerEvent = Exclude<GameEvent, { type: "action-taken" | "match-ended" | "hole-cards-dealt" | "hand-settled" }>
+type HandSeats = Pick<HandSummary, "smallBlindSeat" | "bigBlindSeat" | "participatingSeats">
+type PokerEvent = Exclude<GameEvent, { type: "action-taken" | "match-ended" | "hole-cards-dealt" | "hand-settled" | "hand-started" }>
+  | (Extract<GameEvent, { type: "hand-started" }> & Partial<HandSeats>)
   | RecordedSettlement
-  | { readonly type: "hole-cards-dealt"; readonly handId: number; readonly hands: readonly { readonly seatId: SeatId; readonly cards: readonly (Card | null)[] }[] }
+  | { readonly type: "hole-cards-dealt"; readonly handId: number; readonly dealOrder?: readonly SeatId[]; readonly hands: readonly { readonly seatId: SeatId; readonly cards: readonly (Card | null)[] }[] }
 type AttemptIdentity = { readonly handId: number; readonly actionVersion: number; readonly seatId: SeatId; readonly requestId: number }
 
 export interface HandSummary {
@@ -40,7 +42,7 @@ type MatchEvent = PokerEvent
   | { readonly type: "match-abandoned" | "match-interrupted"; readonly handId: number | null; readonly stacks: Stacks; readonly pot: number; readonly result: FinalResult }
   | (AttemptIdentity & { readonly type: "decision-requested"; readonly street: Street; readonly modelId?: string;
     readonly provider?: SentDecision["provider"]; readonly promptVersion?: number })
-  | (AttemptIdentity & { readonly type: "decision-sent"; readonly request: SentDecision; readonly redacted: boolean })
+  | (AttemptIdentity & { readonly type: "decision-sent"; readonly request: SentDecision; readonly redacted: boolean; readonly truncated?: boolean })
   | (StrategyVersion & { readonly type: "strategy-updated"; readonly previousVersion: number })
   | (AttemptIdentity & {
     readonly type: "decision-finished"; readonly failure?: DecisionFailure; readonly candidate: Action | null;
@@ -50,12 +52,12 @@ type MatchEvent = PokerEvent
   })
 
 type RecordIdentity = { readonly matchId: string; readonly sequence: number; readonly at: number }
-/** V1 disk shape. Runtime records retain the full settlement and rankings. */
+/** Common read contract. Legacy V1 frames can lack V2 seat and settlement details. */
 export type MatchRecord = MatchEvent & RecordIdentity
 type HistoryEvent = Exclude<MatchEvent, { type: "hand-started" | "hand-settled" | "match-ended" }>
   | (Extract<MatchEvent, { type: "hand-started" }> & Pick<HandSummary, "smallBlindSeat" | "bigBlindSeat" | "participatingSeats">)
   | (Extract<MatchEvent, { type: "hand-settled" }> & { readonly result: HandResult })
-  | (Extract<MatchEvent, { type: "match-ended" }> & { readonly rankings: MatchResult["rankings"] })
+  | (Extract<MatchEvent, { type: "match-ended" }> & { readonly result: FinalResult & { readonly rankings: MatchResult["rankings"] } })
 export type HistoryRecord = HistoryEvent & RecordIdentity
 
 export interface DecisionAttempt {
@@ -99,7 +101,7 @@ export class MatchHistory {
     this.#latestStacks = stacks(initial)
     this.#opening = new Map(this.#latestStacks.map(({ seatId, stack }) => [seatId, stack]))
     for (const { seatId } of seats) this.#stats.set(seatId, emptySeatStats())
-    this.#append({ type: "match-started", seats: seats.map(({ seatId, name, type }) => ({ seatId, name, type })),
+    this.#append({ type: "match-started", seats: seats.map(({ seatId, name, type, avatarId, accentColor }) => ({ seatId, name, type, avatarId, accentColor })),
       blinds: initial.blinds, startingStacks: this.#latestStacks, maxHands })
     this.started = this.#records[0] as typeof this.started
   }
@@ -170,11 +172,11 @@ export class MatchHistory {
     this.#attempts.set(requestId, { started })
   }
 
-  decisionSent(identity: AttemptIdentity, request: SentDecision, redacted: boolean) {
+  decisionSent(identity: AttemptIdentity, request: SentDecision, redacted: boolean, truncated: boolean) {
     const { handId, actionVersion, seatId, requestId } = identity
     const attempt = this.#attempts.get(requestId)
     if (!attempt || attempt.finished || attempt.sent) return
-    attempt.sent = this.#append({ type: "decision-sent", handId, actionVersion, seatId, requestId, request, redacted })
+    attempt.sent = this.#append({ type: "decision-sent", handId, actionVersion, seatId, requestId, request, redacted, truncated })
   }
 
   decisionFinished(identity: AttemptIdentity, result: Pick<Extract<MatchEvent, { type: "decision-finished" }>,
@@ -241,7 +243,7 @@ export class MatchHistory {
       const finalStacks = stacks(transition.snapshot)
       const players = finalStacks.map(({ seatId, stack }) => ({ seatId, stack, net: stack - this.#opening.get(seatId)! }))
       this.#append({ type: "match-ended", handId: transition.snapshot.hand!.id, reason: result.reason,
-        stacks: finalStacks, rankings: result.rankings, result: { ...outcome, players, pot: 0 } })
+        stacks: finalStacks, result: { ...outcome, players, pot: 0, rankings: result.rankings } })
     }
   }
 

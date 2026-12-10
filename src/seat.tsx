@@ -154,8 +154,9 @@ export function Seat(props: {
     <box alignItems="center" flexDirection={props.lower ? "column-reverse" : "column"} gap={props.compact ? 0 : 1}>
       <box alignItems="center">
         <box flexDirection="row" gap={1} alignItems="center" ref={box => { props.anchors.label = box }}>
-          <text fg={folding() ? colors.dim : acting() || won() || win() || flash() ? colors.gold : colors.ink} attributes={TextAttributes.BOLD}
-            maxWidth={props.compact ? badge().length > 9 ? 11 : 17 : 28} height={1} wrapMode="none" truncate>
+          {identity()}
+          <text fg={folding() ? colors.dim : acting() || won() || win() || flash() ? colors.gold : accent()} attributes={TextAttributes.BOLD}
+            maxWidth={props.compact ? badge().length > 9 ? 8 : 14 : 28} height={1} wrapMode="none" truncate>
             {props.name}
           </text>
           <text fg={colors.muted} bg={colors.empty}>{` ${position()} `}</text>

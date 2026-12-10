@@ -2,7 +2,7 @@ import { mkdir, open, rename, unlink, type FileHandle } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import type { HistoryRecord, MatchRecord } from "./match-history"
-import { publicRecord, publicSeat, safeRecordingMode, versionOneRecord } from "./record-projection"
+import { publicRecord, publicSeat, safeRecordingMode } from "./record-projection"
 import type { MatchMetadata, RecordedSeat, RecordingMode, RecordingStatus } from "./recording-types"
 import { RecordRedactor } from "./trace"
 
@@ -58,8 +58,15 @@ export class MatchRecorder {
     readonly onStatus: (info: RecordingStatus) => void = () => {},
     redactor = new RecordRedactor(options.secrets),
   ) {
-    if (started.seats.length !== 2) throw new Error("V1 recording requires two seats")
-    const seats: readonly RecordedSeat[] = options.seats?.(started.at) ?? started.seats
+    const configured = options.seats?.(started.at) ?? []
+    const seats: readonly RecordedSeat[] = started.seats.map(seat => {
+      const details = configured.find(entry => entry.seatId === seat.seatId)
+      const { profileId, provider, modelId, connectionId, requestOptions, timeoutMs, memory, decisionRationale } = details ?? {}
+      const strategy = details?.strategy
+      return { ...publicSeat(seat), profileId, provider, modelId, connectionId, requestOptions, timeoutMs, memory, decisionRationale,
+        ...(strategy ? { strategy: { version: 1 as const, prompt: strategy.prompt, createdAt: strategy.createdAt } } : {}),
+      }
+    })
     const mode = safeRecordingMode(options.mode, seats)
     if (mode === "off") throw new Error("Recording is disabled")
     this.mode = mode
@@ -67,7 +74,7 @@ export class MatchRecorder {
     this.redactor = redactor
     this.#info = { mode, status: "recording" }
     this.#metadata = {
-      schemaVersion: 1, matchId: started.matchId, recordingMode: mode, gameVersion: options.gameVersion,
+      schemaVersion: 2, matchId: started.matchId, recordingMode: mode, gameVersion: options.gameVersion,
       config: {
         mode: started.seats.some(seat => seat.type === "human") ? "human" : "spectator",
         seats: (mode === "full" ? seats : seats.map(publicSeat)).map(seat => ({
@@ -86,8 +93,7 @@ export class MatchRecorder {
   append(record: HistoryRecord) {
     if (this.#failed || this.#sealed || this.#ending) return
     // Both journals retain the original global sequence. Public has deliberate gaps.
-    const legacy = versionOneRecord(record)
-    const projected = this.mode === "public" ? publicRecord(legacy) : legacy
+    const projected = this.mode === "public" ? publicRecord(record) : record
     if (!projected) return
     this.#queue.push(projected.type === "match-started"
       ? { ...projected, seats: projected.seats.map(seat => ({ ...seat, name: this.redactor.text(seat.name).text })) }

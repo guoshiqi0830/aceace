@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "matchId": "42f7db64-3f29-4cca-91cf-d72d6545aaa5",
+  "recordingMode": "public",
+  "config": {
+    "mode": "spectator",
+    "seats": [
+      {
+        "seatId": "one",
+        "name": "The Shark",
+        "type": "agent"
+      },
+      {
+        "seatId": "two",
+        "name": "The Rock",
+        "type": "agent"
+      }
+    ],
+    "startingStacks": [
+      {
+        "seatId": "one",
+        "stack": 1000
+      },
+      {
+        "seatId": "two",
+        "stack": 1000
+      }
+    ],
+    "blinds": {
+      "small": 5,
+      "big": 10
+    },
+    "maxHands": 3
+  },
+  "startedAt": 1796737111535,
+  "endedAt": 1796737111568,
+  "lastSequence": 98,
+  "recordCount": 62,
+  "completedHands": 3,
+  "status": "completed",
+  "integrity": "complete",
+  "finalResult": {
+    "kind": "hand-limit",
+    "leader": "one",
+    "players": [
+      {
+        "seatId": "one",
+        "stack": 1010,
+        "net": 10
+      },
+      {
+        "seatId": "two",
+        "stack": 990,
+        "net": -10
+      }
+    ],
+    "pot": 0
+  }
+}

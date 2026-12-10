@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util"
 import type { MatchRecord } from "./match-history"
 import { object } from "./model-config"
 import { isMatchId, MatchValidator, metadataShape, recordShape } from "./record-validation"
+import type { TableView, VisibleGameEvent } from "./views"
 import type { MatchMetadata } from "./recording-types"
 
 export class MatchMetadataError extends Error {
@@ -16,7 +17,7 @@ export async function readMatchMetadata(directory: string): Promise<MatchMetadat
   })
   let value: unknown
   try { value = JSON.parse(source) } catch { throw new MatchMetadataError("invalid", "Invalid match metadata JSON") }
-  if (object(value) && typeof value.schemaVersion === "number" && value.schemaVersion !== 1) {
+  if (object(value) && typeof value.schemaVersion === "number" && value.schemaVersion !== 1 && value.schemaVersion !== 2) {
     throw new MatchMetadataError("unsupported", "Unsupported match record schema version")
   }
   if (!object(value) || !isMatchId(value.matchId) || basename(directory) !== value.matchId) {
@@ -44,7 +45,7 @@ export async function readMatch(directory: string) {
   for (const [index, line] of lines.entries()) {
     let value: unknown
     try { value = JSON.parse(line) } catch { /* Keep the valid prefix. */ }
-    if (!object(value) || value.matchId !== metadata.matchId || !recordShape(value, metadata.recordingMode === "full")) {
+    if (!object(value) || value.matchId !== metadata.matchId || !recordShape(value, metadata.recordingMode === "full", metadata.schemaVersion === 2)) {
       issues.push(`Invalid event fields at line ${index + 1}`)
       break
     }
@@ -83,3 +84,42 @@ export async function readMatch(directory: string) {
 }
 
 export type ReadMatch = Awaited<ReturnType<typeof readMatch>>
+
+/** Adapt validated disk records to the shared presentation contract. */
+export function recordedEvent(record: MatchRecord): VisibleGameEvent | undefined {
+  switch (record.type) {
+    case "hand-started": {
+      const { handId, dealerSeat, smallBlindSeat, bigBlindSeat, participatingSeats } = record
+      return { type: record.type, handId, dealerSeat,
+        ...(smallBlindSeat && bigBlindSeat && participatingSeats ? { positions: { smallBlindSeat, bigBlindSeat, participatingSeats } } : {}) }
+    }
+    case "action-taken": {
+      const { matchId, sequence, at, requestId, source, ...event } = record
+      return event
+    }
+    case "match-ended": {
+      const { result, handId, reason } = record
+      const winner = result.kind === "bust" ? result.winner : null
+      return result.rankings ? { type: record.type, handId, winner, result: { reason, rankings: result.rankings } }
+        : winner === null ? undefined : { type: record.type, handId, winner }
+    }
+    case "acting-seat-changed":
+    case "blind-posted":
+    case "hole-cards-dealt":
+    case "hole-cards-revealed":
+    case "board-revealed":
+    case "uncalled-returned":
+    case "hand-settled": {
+      const { matchId, sequence, at, ...event } = record
+      return event
+    }
+    default:
+      return
+  }
+}
+
+export function recordedOpening({ config, schemaVersion }: MatchMetadata): TableView {
+  return { blinds: config.blinds, players: config.startingStacks.map(player => ({
+    ...player, cards: [], contribution: 0, streetContribution: 0, ...(schemaVersion === 2 ? { status: "active" } : {}),
+  })), hand: null, history: [], winner: null }
+}

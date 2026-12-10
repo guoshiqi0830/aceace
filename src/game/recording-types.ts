@@ -1,18 +1,19 @@
-import type { SeatId } from "../holdem/engine"
+import type { PlayerIdentity } from "../player-identity"
+import type { MatchResult, SeatId } from "../holdem/engine"
 import type { MemorySettings } from "./memory-settings"
 import type { RequestOptions } from "./model-config"
 
 export type RecordingMode = "off" | "public" | "full"
-export type RecordingStatus = { readonly mode: RecordingMode; readonly status: "off" | "recording" | "saving" | "saved" | "error" | "unsupported"; readonly path?: string; readonly message?: string }
+export type RecordingStatus = { readonly mode: RecordingMode; readonly status: "off" | "recording" | "saving" | "saved" | "error"; readonly path?: string }
 export type MatchStatus = "running" | "completed" | "abandoned" | "interrupted"
 export type RecordedStack = { readonly seatId: SeatId; readonly stack: number }
 export type FinalResult = (
   | { readonly kind: "bust"; readonly winner: SeatId }
   | { readonly kind: "hand-limit"; readonly leader: SeatId }
   | { readonly kind: "tie" | "abandoned" | "interrupted" }
-) & { readonly players: readonly (RecordedStack & { readonly net?: number })[]; readonly pot: number }
+) & { readonly players: readonly (RecordedStack & { readonly net?: number })[]; readonly pot: number; readonly rankings?: MatchResult["rankings"] }
 
-export interface RecordedSeat {
+export interface RecordedSeat extends PlayerIdentity {
   readonly seatId: SeatId
   readonly name: string
   readonly type: "human" | "agent"
@@ -28,7 +29,7 @@ export interface RecordedSeat {
 }
 
 export interface MatchMetadata {
-  readonly schemaVersion: 1
+  readonly schemaVersion: 1 | 2
   readonly matchId: string
   readonly gameVersion?: string
   readonly recordingMode: Exclude<RecordingMode, "off">

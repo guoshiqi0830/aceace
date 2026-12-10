@@ -1,6 +1,7 @@
 import { TextAttributes } from "@opentui/core"
 import { onResize, useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import { createSignal, onCleanup, Show } from "solid-js"
+import { ArenaDetails, arenaRankingRows, potDetailRows, wrapDetailRows } from "./arena-details"
 import type { EffectsConfig } from "./effects-config"
 import { matchOutcome } from "./game/match-library"
 import type { ReadMatch } from "./game/match-reader"
@@ -11,12 +12,11 @@ import { HistoryPanel } from "./history-panel"
 import { Inspector } from "./inspector"
 import { animationLabel, type AnimationSpeed } from "./table-animation"
 import { TableFelt } from "./table-felt"
-import { tableFits } from "./table-layout"
+import { tableLayout } from "./table-layout"
 import { useTableMotion, type TableAnchors } from "./table-replay"
-import { colors, visibleActionLabel } from "./table-theme"
+import { colors, decisionLabel, visibleActionLabel } from "./table-theme"
 
 const spectator: Viewpoint = { kind: "spectator" }
-const noDecisions = [] as const
 
 export function ReplayScreen(props: { match: ReadMatch; speed: AnimationSpeed; effects: EffectsConfig; cycleSpeed: () => void; onBack: () => void }) {
   const dimensions = useTerminalDimensions()
@@ -28,11 +28,20 @@ export function ReplayScreen(props: { match: ReadMatch; speed: AnimationSpeed; e
   const [inspecting, setInspecting] = createSignal(false)
   const [viewLog, setViewLog] = createSignal(false)
   const [offset, setOffset] = createSignal(0)
+  const [potOpen, setPotOpen] = createSignal(false)
+  const [potOffset, setPotOffset] = createSignal(0)
+  const initial = new Map(props.match.metadata.config.startingStacks.map(row => [row.seatId, row.stack]))
+  const potRows = () => wrapDetailRows(potDetailRows(shown()), dimensions().width - 6)
   const motion = useTableMotion()
   const anchors: TableAnchors = { board: [], seats: new Map(seats.map(seat => [seat.seatId, { cards: [], lower: false }])) }
-  const fits = () => tableFits(dimensions().width, dimensions().height)
-  const compact = () => dimensions().width < 58 || dimensions().height < 29
-  const wide = () => dimensions().width >= 94
+  const arena = seats.length > 2
+  const layout = () => tableLayout(dimensions().width, dimensions().height, seats.length)
+  const fits = () => layout() !== "too-small"
+  const compact = () => layout() === "compact"
+  const wide = () => dimensions().width >= (arena ? 124 : 94)
+  const hasPots = () => !!(shown().hand?.layers || shown().hand?.result?.pots)
+  const ranks = () => arena && props.match.complete && state().position === state().total && !state().batch && shown().matchResult
+  const potPage = () => Math.max(1, dimensions().height - 9)
   const logRows = () => Math.max(1, dimensions().height - 10)
   const position = () => `${state().position}/${state().total}`
   let batchId: number | undefined
@@ -42,7 +51,7 @@ export function ReplayScreen(props: { match: ReadMatch; speed: AnimationSpeed; e
   }, identity => controller.completePresentation(identity))
 
   const stop = controller.subscribe(next => {
-    if (state().table.hand?.id !== next.table.hand?.id) setOffset(0)
+    if (state().table.hand?.id !== next.table.hand?.id) { setOffset(0); setPotOffset(0) }
     setState(next)
     if (!next.batch) {
       batchId = undefined
@@ -52,20 +61,26 @@ export function ReplayScreen(props: { match: ReadMatch; speed: AnimationSpeed; e
     } else if (next.batch.batchId !== batchId) {
       batchId = next.batch.batchId
       const speed = props.speed
-      presenter.play(next.batch, speed === "off" || !fits() || viewLog() ? undefined : (event, view, signal) =>
+      presenter.play(next.batch, speed === "off" || !fits() || viewLog() || potOpen() ? undefined : (event, view, signal) =>
         motion.play(event, view, signal, speed, props.effects, controller.openingStacks(event.handId)))
     }
   })
   onCleanup(() => { stop(); presenter.cancel(); controller.dispose() })
   onResize((width, height) => {
-    if (!tableFits(width, height)) controller.pause()
+    if (tableLayout(width, height, seats.length) === "too-small") { controller.pause(); setPotOpen(false) }
     presenter.skip()
   })
 
   useKeyboard(key => {
     if (inspecting() || key.ctrl || key.meta) return
-    if (key.repeated && !["left", "right", "pageup", "pagedown"].includes(key.name)) return
+    if (key.repeated && !["left", "right", "up", "down", "pageup", "pagedown"].includes(key.name)) return
     key.preventDefault()
+    if (potOpen()) {
+      if (key.name === "escape" || key.name === "d") setPotOpen(false)
+      const delta = { up: -1, down: 1, pageup: -potPage(), pagedown: potPage() }[key.name]
+      if (delta !== undefined) setPotOffset(value => Math.max(0, Math.min(Math.max(0, potRows().length - potPage()), value + delta)))
+      return
+    }
     switch (key.name) {
       case "escape": props.onBack(); break
       case "p":
@@ -81,6 +96,7 @@ export function ReplayScreen(props: { match: ReadMatch; speed: AnimationSpeed; e
       case "r": controller.restart(); break
       case "m": props.cycleSpeed(); presenter.skip(); break
       case "o": controller.toggleOmniscient(); break
+      case "d": if (fits() && hasPots()) { controller.pause(); presenter.skip(); setPotOffset(0); setPotOpen(true) }; break
       case "h": setViewLog(open => !open); presenter.skip(); break
       case "i": controller.pause(); presenter.skip(); setInspecting(true); break
       case "pageup":
@@ -96,7 +112,7 @@ export function ReplayScreen(props: { match: ReadMatch; speed: AnimationSpeed; e
     const opening = hand?.result && controller.openingStacks(hand.id).get(player.seatId)
     return typeof opening === "number" ? player.stack - opening : undefined
   }
-  const history = () => <HistoryPanel history={shown().history} seats={seats} decisions={noDecisions} rows={logRows()}
+  const history = () => <HistoryPanel history={shown().history} seats={seats} decisions={state().decisions} rows={logRows()}
     offset={Math.min(offset(), Math.max(0, shown().history.length - logRows()))} />
   const status = () => {
     if (state().position === 0) return "At start"
@@ -111,24 +127,34 @@ export function ReplayScreen(props: { match: ReadMatch; speed: AnimationSpeed; e
     </box>
     <Show when={fits()} fallback={<box flexGrow={1}><text fg={colors.muted}>Enlarge pane for the table</text></box>}>
       <box flexGrow={1} minHeight={0} flexDirection="row" gap={1}>
-        <Show when={!viewLog()} fallback={history()}>
-          <TableFelt view={shown()} seats={seats} viewpoint={spectator} compact={compact()} motion={motion.frame()}
-            anchors={anchors} decisions={noDecisions} delta={delta} />
-          <Show when={wide()}><box width={30} flexShrink={0}>{history()}</box></Show>
+        <Show when={!potOpen()} fallback={<ArenaDetails title="Pot details · ↑↓ Scroll · D / Esc Close"
+          rows={potRows()} offset={Math.min(potOffset(), Math.max(0, potRows().length - potPage()))} limit={potPage()} />}>
+          <Show when={!viewLog()} fallback={history()}>
+            <Show when={!ranks()} fallback={<ArenaDetails title="Final rankings" rows={arenaRankingRows(shown(), seats, initial)} />}>
+              <TableFelt view={shown()} seats={seats} viewpoint={spectator} compact={compact()} motion={motion.frame()}
+                anchors={anchors} decisions={state().decisions} delta={delta} />
+            </Show>
+            <Show when={wide()}><box width={30} flexShrink={0}>{history()}</box></Show>
+          </Show>
         </Show>
       </box>
     </Show>
     <box backgroundColor={colors.panel} paddingX={compact() ? 0 : 1} flexShrink={0}>
       <text fg={colors.gold} height={1} wrapMode="none" truncate>{`${status()} · ${state().omniscient ? "Omniscient" : "Normal view"}`}</text>
-      <Show when={!compact() && !state().batch && state().currentAction}>
-        {action => <text fg={colors.muted} height={1} wrapMode="none" truncate>{visibleActionLabel(action())}</text>}
+      <Show when={!state().batch && !potOpen() && state().currentAction}>
+        {action => <text fg={colors.muted} height={1} wrapMode="none" truncate>
+          {(() => {
+            const decision = state().decisions.at(-1)
+            return `${visibleActionLabel(action())}${decision?.source === "fallback" ? " · Fallback" : ""}${decision?.requestId === undefined ? "" : ` · #${decision.requestId}`}${decision?.elapsedMs !== undefined ? ` · ${decisionLabel(decision, seats)}` : ""}`
+          })()}
+        </text>}
       </Show>
       <text fg={colors.ink} height={1} wrapMode="none" truncate>{`P ${state().playing ? "Pause" : "Play"} · ←/→ Step · S Next · H Log`}</text>
       <text fg={colors.muted} height={1} wrapMode="none" truncate>{`[ ] Hand · R Restart · M ${animationLabel[props.speed]}`}</text>
-      <text fg={colors.muted} height={1} wrapMode="none" truncate>{`I Inspect${isPublic ? "" : ` · O ${state().omniscient ? "Hide cards" : "Reveal cards"}`} · Esc History`}</text>
+      <text fg={colors.muted} height={1} wrapMode="none" truncate>{potOpen() ? "D / Esc Close · ↑↓ Scroll" : `I Inspect${hasPots() ? " · D Pots" : ""}${isPublic ? "" : ` · O ${state().omniscient ? "Hide cards" : "Reveal cards"}`} · Esc History`}</text>
     </box>
   </box>}>
-    <Inspector source={controller} seats={seats} publicRecord={isPublic} status="Read only" requestId={state().decisionId}
-      replayPosition={`Replay position ${position()} · Hand ${state().table.hand?.id ?? "—"}`} onClose={() => setInspecting(false)} />
+    <Inspector source={controller} seats={seats} publicRecord={isPublic} status="Read only" outSeats={shown().players.filter(row => row.status === "eliminated").map(row => row.seatId)} requestId={state().decisionId}
+      replayPosition={`Replay position ${position()} · Hand ${state().table.hand?.id ?? "—"}`} onClose={() => queueMicrotask(() => setInspecting(false))} />
   </Show>
 }

@@ -6,6 +6,7 @@ import { listMatches, matchOutcome, type LibraryEntry } from "./game/match-libra
 import { readMatch, type ReadMatch } from "./game/match-reader"
 import type { MatchMetadata } from "./game/recording-types"
 import { terminalText } from "./game/trace"
+import { avatarGlyph, playerIdentity } from "./player-identity"
 import { ReplayScreen } from "./replay-screen"
 import type { AnimationSpeed } from "./table-animation"
 import { chips, colors, signedChips } from "./table-theme"
@@ -14,14 +15,24 @@ const issueLabel = { unavailable: "Metadata unavailable", invalid: "Damaged meta
 
 function sourceStatus(metadata: MatchMetadata): string {
   if (metadata.status === "running") return "Unfinalized · May be active"
-  if (metadata.status === "interrupted") return "Interrupted"
+  if (metadata.status === "interrupted") return "Incomplete · Interrupted"
   if (metadata.integrity !== "complete") return "Incomplete"
-  return metadata.status === "abandoned" ? "Abandoned" : "Finalized"
+  return "Complete"
 }
 
 function Detail(props: { entry: LibraryEntry; match?: ReadMatch; note: string; refScroll: (scroll: ScrollBoxRenderable) => void }) {
   const data = () => props.match?.metadata ?? props.entry.metadata
   const result = () => props.match?.complete ? props.match.metadata.finalResult : null
+  const lastRecord = () => props.match?.records.at(-1)
+  const lastSettlement = () => props.match?.records.findLast(row => row.type === "hand-settled")
+  const lastBalances = () => {
+    const ending = lastRecord()
+    return ending?.type === "match-interrupted" ? ending.stacks : lastSettlement()?.stacks
+  }
+  const lastPot = () => {
+    const ending = lastRecord()
+    return result()?.pot ?? (ending?.type === "match-interrupted" ? ending.pot : undefined)
+  }
   return <scrollbox ref={props.refScroll} flexGrow={1} minHeight={0} scrollY scrollX={false}>
     <text fg={colors.gold} attributes={TextAttributes.BOLD}>Match details</text>
     <text fg={colors.muted} wrapMode="word">{props.entry.id}</text>
@@ -32,19 +43,25 @@ function Detail(props: { entry: LibraryEntry; match?: ReadMatch; note: string; r
     <Show when={data()}>
       {meta => <>
         <text fg={colors.ink} marginTop={1} wrapMode="word">
-          {`${meta().config.mode === "human" ? "Play" : "Watch"} · ${meta().recordingMode === "full" ? "Full · Contains private data" : "Public · Private traces unavailable"}`}
+          {`V${meta().schemaVersion} · ${meta().config.seats.length} seats · ${meta().config.mode === "human" ? "Play" : "Watch"} · ${meta().recordingMode === "full" ? "Full · Contains private data" : "Public · Private traces unavailable"}`}
         </text>
         <text fg={colors.ink} wrapMode="word">{`Started ${new Date(meta().startedAt).toLocaleString()}`}</text>
         <text fg={colors.ink} wrapMode="word">
           {`${props.match ? props.match.records.filter(event => event.type === "hand-settled").length : meta().completedHands} hands · ${matchOutcome(result(), meta().config.seats)}`}
         </text>
+        <Show when={lastPot()}>
+          {pot => <text fg={colors.muted} wrapMode="word">{`Last recorded pot ${chips(pot())}`}</text>}
+        </Show>
         <For each={meta().config.seats}>
           {seat => {
             const start = () => meta().config.startingStacks.find(player => player.seatId === seat.seatId)?.stack
-            const finish = () => result()?.players.find(player => player.seatId === seat.seatId)?.stack
+            const finish = () => (result()?.players ?? lastBalances())?.find(player => player.seatId === seat.seatId)?.stack
+            const eliminated = () => lastSettlement()?.result.players?.some(player => player.seatId === seat.seatId && player.status === "eliminated")
+              ?? (rank() !== undefined && finish() === 0)
+            const rank = () => result()?.rankings?.find(row => row.seatId === seat.seatId)?.rank
             return <box marginTop={1}>
-              <text fg={colors.gold} wrapMode="word">{`${seat.name} · Seat ${seat.seatId}`}</text>
-              <text fg={colors.ink} wrapMode="word">{`Start ${chips(start()!)}${finish() === undefined ? "" : ` · Final ${chips(finish()!)} (${signedChips(finish()! - start()!)})`}`}</text>
+              <text fg={colors.gold} wrapMode="word">{`${avatarGlyph(playerIdentity(seat, seat.type).avatarId)} ${seat.name} · Seat ${seat.seatId}${rank() ? ` · Rank ${rank()}` : ""}${eliminated() ? " · OUT" : ""}`}</text>
+              <text fg={colors.ink} wrapMode="word">{`Start ${chips(start()!)}${finish() === undefined ? "" : ` · ${result() ? "Final" : "Last recorded"} ${chips(finish()!)} (${signedChips(finish()! - start()!)})`}`}</text>
               <Show when={seat.provider || seat.modelId}>
                 <text fg={colors.muted} wrapMode="word">
                   {`Model ${seat.modelId ?? seat.provider}${seat.provider === "codex" ? " · Codex Experimental" : seat.provider && seat.modelId ? ` · ${seat.provider}` : ""}${seat.timeoutMs === undefined ? "" : ` · ${seat.timeoutMs} ms`}`}
@@ -153,17 +170,18 @@ export function MatchLibrary(props: { speed: AnimationSpeed; effects: EffectsCon
             const active = () => start() + index() === cursor()
             const displayDate = () => entry.metadata ? new Date(entry.startedAt).toLocaleString() : "Start unknown"
             const meta = entry.metadata
-            const summary = meta ? `${meta.config.mode === "human" ? "Play" : "Watch"} · ${meta.completedHands} hands · ${meta.recordingMode === "public" ? "Public" : "Full"} · ${sourceStatus(meta)}`
+            const summary = meta ? `${meta.config.seats.length} seats · ${meta.config.mode === "human" ? "Play" : "Watch"} · ${meta.completedHands} hands · ${meta.recordingMode === "public" ? "Public" : "Full"} · ${sourceStatus(meta)}`
               : issueLabel[entry.issue]
-            const names = meta?.config.seats.map(seat => seat.name).join(" vs ") ?? entry.id
+            const names = meta ? meta.config.seats.slice(0, 2).map(seat => seat.name).join(" vs ")
+              + (meta.config.seats.length > 2 ? ` +${meta.config.seats.length - 2}` : "") : entry.id
             const outcome = meta?.integrity === "complete" && meta.status !== "running" && matchOutcome(meta.finalResult, meta.config.seats)
             return <box height={tight() ? 3 : 1} backgroundColor={active() ? colors.felt : colors.background}>
               <text height={1} fg={active() ? colors.gold : colors.ink} wrapMode="none" truncate>
-                {`${active() ? "›" : " "} ${tight() ? names : `${displayDate()} · ${names} · ${summary}${outcome ? ` · ${outcome}` : ""}`}`}
+                {`${active() ? "›" : " "} ${tight() ? names : `${displayDate()} · ${summary}${outcome ? ` · ${outcome}` : ""} · ${names}`}`}
               </text>
               <Show when={tight()}>
                 <text height={1} fg={colors.muted} wrapMode="none" truncate>
-                  {`  ${displayDate()}${meta ? ` · ${meta.config.mode === "human" ? "Play" : "Watch"} · ${meta.completedHands}h · ${meta.recordingMode === "public" ? "Public" : "Full"}` : ""}`}
+                  {`  ${displayDate()}${meta ? ` · ${meta.config.seats.length} seats · ${meta.config.mode === "human" ? "Play" : "Watch"} · ${meta.completedHands}h · ${meta.recordingMode === "public" ? "Public" : "Full"}` : ""}`}
                 </text>
                 <text height={1} fg={colors.muted} wrapMode="none" truncate>
                   {`  ${meta ? sourceStatus(meta) : summary}${outcome ? ` · ${outcome}` : ""}`}
@@ -181,6 +199,6 @@ export function MatchLibrary(props: { speed: AnimationSpeed; effects: EffectsCon
         : "↑↓/Pg Browse · Enter Details · R Refresh · Esc Lobby"}
     </text>
   </box>}>
-    {saved => <ReplayScreen match={saved} speed={props.speed} effects={props.effects} cycleSpeed={props.cycleSpeed} onBack={() => setReplay(undefined)} />}
+    {saved => <ReplayScreen match={saved} speed={props.speed} effects={props.effects} cycleSpeed={props.cycleSpeed} onBack={() => queueMicrotask(() => { setReplay(undefined); setSelected(undefined); setMatch(undefined) })} />}
   </Show>
 }

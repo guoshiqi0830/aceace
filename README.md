@@ -39,7 +39,7 @@ bun run start
 
 头像和颜色在 Settings 的 General 与 Players 中设置。JSON 中用 `avatarId` 和 `accentColor` 选预设。旧配置会使用默认身份。终端图案显示异常时可用 `ACEACE_ASCII_AVATARS=1 bun run start`。比赛开始后，各席保留开赛时的头像、配色和名称。 [配置示例](aceace.example.json)
 
-多人比赛保存本场内存历史、模型记忆及 Inspector 数据。选择多人比赛时，Public 和 Full 设置会显示磁盘录制不可用。双人 V1 记录及回放继续通过大厅 History 访问。运行 `bun test src/game/multiplayer.test.ts` 可验证多人 Headless 流程。
+多人比赛支持 Public、Full 和 Off，可从大厅 History 打开记录。内存历史、模型记忆和实时 Inspector 独立于磁盘录制。
 
 ### AI Inspector
 
@@ -60,7 +60,7 @@ bun run start
 
 ### 历史比赛与回放
 
-从大厅选 **History**，用方向键或翻页键浏览，按 `R` 刷新。列表按开始时间排序，先读元数据。按 `Enter` 查看详情并校验事件，再按一次进入回放。损坏记录只展示可验证的前缀，未知版本显示原因。仍标记 Running 的记录可能正在写入，可按 `R` 重新校验。
+从大厅选 **History**，用方向键或翻页键浏览，按 `R` 刷新。列表按开始时间排序，从元数据展示人数、模式、结果和录制状态。详情显示版本、座位身份及已确认结果。按 `Enter` 查看详情并校验事件，再按一次进入回放。损坏记录只展示可验证的前缀，未知版本显示原因。仍标记 Running 的记录可能正在写入，可按 `R` 重新校验。
 
 | 回放按键 | 行为 |
 | --- | --- |
@@ -68,11 +68,11 @@ bun run start
 | `S` / `→`、`←` | 前进一步、后退一步 |
 | `[` / `]` | 上一手、下一手 |
 | `R`、`M` | 回到开始、切换动画速度 |
-| `I`、`H` | 只读 Inspector、行动日志 |
+| `I`、`H`、`D` | 只读 Inspector、行动日志、V2 底池详情。底池详情用方向键或翻页键滚动 |
 | `O` | Full 记录在正常视角和全知视角之间切换 |
-| `Esc` | 返回详情或列表 |
+| `Esc` | 从回放返回列表，也可关闭当前详情面板 |
 
-回放全程离线，从已校验的历史事件重建牌桌。每一步是一手的开始或一个行动及其直接引发的事件，模型等待时间只作为决策数据展示。Full 默认按当时的公开视角播放，按 `O` 只显示当前手已发出的底牌。Public 始终遵循公开视角。回放 Inspector 默认查看当前位置的决策，History 可查看截至此处存档的尝试和取消记录。
+回放全程离线，从已校验的历史事件重建牌桌。每一步是一手的开始或一个行动及其直接引发的事件，模型等待时间只作为决策数据展示。Full 默认按当时的公开视角播放，按 `O` 只显示当前手已发出的底牌。Public 始终遵循公开视角。回放 Inspector 默认查看当前位置的决策，History 可查看截至此处存档的尝试和取消记录。Full 可看实际请求、对手记忆、投入层、策略版本、耗时及可用 Token 用量。Public 牌桌保留行动来源和 fallback 标识。
 
 ### 本地比赛记录
 
@@ -82,11 +82,11 @@ bun run start
 | --- | --- |
 | Off | 仅内存历史、座位记忆与 Inspector |
 | Public（默认） | 公开牌局及结果，发牌事件中的底牌留空，只有摊牌会公开底牌。动作保留 Human、Agent 或 Fallback 来源 |
-| Full | 加上双方底牌、座位配置及策略版本历史、每次请求尝试、实际发送的应用层 Prompt、用量、候选动作和最终提交动作 |
+| Full | 加上各席底牌、模型配置及策略版本历史、每次请求尝试、实际发送的应用层 Prompt、用量、候选动作和最终提交动作 |
 
-默认目录为 `~/.aceace/matches/<match-uuid>/`。用 `ACEACE_MATCHES_DIR` 可指定其他位置。目录下的 `metadata.json` 保存版本、开赛配置、结果及完整性状态，`events.jsonl` 按全局序号追加游戏和决策事件。Public 省略私有决策事件，序号允许有间隔。终局类型有筹码归零、手数上限领先、手数上限平局、主动中止和异常中断。
+默认目录为 `~/.aceace/matches/<match-uuid>/`。用 `ACEACE_MATCHES_DIR` 可指定其他位置。目录下的 `metadata.json` 保存版本、开赛配置、结果及完整性状态，`events.jsonl` 按全局序号追加游戏和决策事件。新录制的 2～6 人比赛统一写入 V2。V2 保留开赛头像和颜色、盲位、参与座位、发牌顺序、分池、淘汰和引擎排名。既有 V1 双人日志可直接读取和回放，缺少的身份字段使用稳定默认头像，原始文件保持原样。Public 省略私有决策事件，序号允许有间隔。终局类型有筹码归零、手数上限领先、手数上限平局、主动中止和异常中断。
 
-Public 在比赛中异步分批写入。Full 在结束或正常退出时才将私有内容写入磁盘。最终写入会同步日志并原子替换元数据。进程被强制终止时，Public 可能损失未完成的批次或未同步的尾部，Full 可能没有产生任何文件。写入失败会停止该场的录制，牌局可以继续。`readMatch` 校验字段白名单、比赛身份、事件顺序、座位、牌面、筹码转移和结算，以及 Full 的请求与策略版本关联。遇到坏事件时保留此前的有效前缀。相同 Schema 版本的旧记录缺少可选字段时按未知处理。校验使用记录中的事实和牌型值，无法认证文件来源。以下命令只打印状态和事件数。
+Public 在比赛中异步分批写入。Full 在结束或正常退出时才将私有内容写入磁盘。最终写入会同步日志并原子替换元数据。进程被强制终止时，Public 可能损失未完成的批次或未同步的尾部，Full 可能没有产生任何文件。写入失败会停止该场的录制，牌局可以继续。`readMatch` 校验字段白名单、比赛身份、事件顺序、座位、牌面、筹码转移和结算，以及 Full 的请求与策略版本关联。遇到坏事件时保留此前的有效前缀。相同 Schema 版本的旧记录缺少可选字段时按未知处理。分池和奇数筹码分配依据记录的实际投入核对，完整公开牌面的最佳五张由程序重新计算。校验覆盖格式和已记录状态的一致性，无法认证文件来源，也无法证明所有下注都符合完整的扑克规则。以下命令只打印状态和事件数。
 
 ```sh
 bun -e 'import { readMatch } from "./src/game/match-reader"; const m = await readMatch(process.argv[1]); console.log(m.status, m.records.length, m.issues)' -- "$HOME/.aceace/matches/<match-uuid>"
@@ -96,7 +96,7 @@ bun -e 'import { readMatch } from "./src/game/match-reader"; const m = await rea
 
 可在外部玩家档案开启 Decision rationale，或设置 `decisionRationale: true`。模型可随动作附上不超过 320 字符的理由。HTTP 适配器会分别保留兼容服务显式返回的推理摘要与公开接口中的 reasoning 信息。缺失的字段省略。解释只供复盘，录制前清理控制字符、脱敏并限制长度。DeepSeek 的接口通过 `reasoning_content` 暴露相关文本。 [DeepSeek Chat Completions 文档](https://api-docs.deepseek.com/api/create-chat-completion/)
 
-Full 文件可能包含私有底牌、策略及模型输出。采用私有文件权限，并对已知认证值做脱敏。认证 Header、凭据存储及原始 HTTP 错误体不进入记录。若要分享，优先使用 Public 文件，并检查你填写的玩家名称等公开内容。
+Full 文件可能包含私有底牌、策略及模型输出。采用私有文件权限，并对已知认证值做脱敏。任意用户文本中尚未识别的秘密仍可能被记录。认证 Header、凭据存储及原始 HTTP 错误体不进入记录。若要分享，优先使用 Public 文件，并检查你填写的玩家名称等公开内容。
 
 macOS 上用默认记忆、每手八次 Mock 决策测得，20、200 和 1,000 手对局的存活 JavaScript 堆分别增加约 1.4、13.5 和 59.1 MiB。测量在强制垃圾回收后读取 Bun JSC 堆大小，模型与牌局流程会影响内存占用。当前比赛保留完整 Trace。
 
@@ -158,7 +158,7 @@ Settings 最低支持 34×12，可通过方向键查看当前页中的条目。�
 }
 ```
 
-`motion` 控制发牌、翻牌和筹码移动，`actionFeedback` 控制动作标签及座位高亮，`celebration` 控制净收益提示和获胜特效。`speed` 可设为 `"normal"`、`"fast"` 或 `"off"`。关闭动态特效后，行动历史和结算仍可见。运行中按 `M` 切换速度。
+`motion` 控制发牌、翻牌和筹码移动，`actionFeedback` 控制动作标签及座位高亮，`celebration` 控制净收益提示和获胜特效。`speed` 可设为 `"normal"`、`"fast"` 或 `"off"`。Motion、Action Feedback 和 Celebration 可分别切换。Speed Off 跳过全部事件动效，静态行动信息、结算及排名仍可见。运行中按 `M` 切换速度。
 
 获胜等级按手牌结算后相对开局的净收益计算。达到 5、15、40 个大盲分别显示 Win、Big Win 和 Huge Win。低于 5 个大盲的正收益显示 Small Win。平局和未匹配下注退回按各自的结算事件展示。
 

@@ -8,6 +8,7 @@ import { standardDeck, type Card } from "../holdem/cards"
 import type { PlayerAgent } from "./agent"
 import { LocalBot } from "./bot"
 import { GameController, type GameState, type SeatController } from "./controller"
+import { readMatch } from "./match-reader"
 import { MatchHistory } from "./match-history"
 import { captureMatchSetup, createMatchSeats } from "./match-setup"
 import { defaultMemory } from "./memory-settings"
@@ -77,7 +78,7 @@ for (const count of [2, 3, 4, 5, 6]) {
       const history = controller.getMatchHistory()!
       expect(history.hands.map(hand => hand.participatingSeats)).toEqual([ids.slice(0, count), ids.slice(0, count)])
       expect(history.records.map(row => row.sequence)).toEqual(history.records.map((_, index) => index + 1))
-      expect(history.records.at(-1)).toMatchObject({ type: "match-ended", rankings: finished.result?.rankings })
+      expect(history.records.at(-1)).toMatchObject({ type: "match-ended", result: { rankings: finished.result?.rankings } })
     } finally {
       unsubscribe()
       controller.exit()
@@ -175,7 +176,7 @@ test("six HTTP profiles get one actual request at a time, with seat-local memory
       const final = await until(controller, state => state.phase === "match-ended")
       expect(peak).toBe(1)
       expect(final).toMatchObject({ completedHands: 3, result: engine.getSnapshot().result,
-        recording: { mode: "full", status: "unsupported", message: "Disk recording is unavailable for multiplayer matches" } })
+        recording: { mode: "full" } })
       expect(cards.slice(0, 6).map(row => row.input.observation.seatId)).toEqual(["four", "five", "six", "one", "two", "three"])
       for (const { input, body, snapshot } of cards) {
         const { observation } = input
@@ -226,7 +227,10 @@ test("six HTTP profiles get one actual request at a time, with seat-local memory
       const attempt = action?.type === "action-taken" && action.requestId !== undefined && controller.inspectDecision(action.requestId)
       expect(attempt && attempt.sent?.request.input).toBe(cards[5].body.messages[1].content)
       await controller.flushRecording()
-      expect(await readdir(directory)).toEqual([])
+      const [matchId] = await readdir(directory)
+      const saved = await readMatch(join(directory, matchId))
+      expect(saved.issues).toEqual([])
+      expect(saved.metadata).toMatchObject({ schemaVersion: 2, recordingMode: "full", completedHands: 3 })
       if (process.env.ACEACE_CP2_SAMPLES) {
         const samplePath = process.env.ACEACE_CP2_SAMPLES
         const handTwo = cards.filter(row => row.input.observation.handId === 2)
@@ -326,8 +330,9 @@ test("mixed LocalBot and HTTP seats isolate strategy changes and ignore a cancel
   }, { mode: "spectator", playerIds: ["shared", "shared", "local-bot"], maxHands: 2 })
   const seats = createMatchSeats(setup)
   seats[2] = seat(new LocalBot(() => 0.99), 2)
+  const directory = await mkdtemp(join(tmpdir(), "aceace-cp4-mixed-"))
   const controller = new GameController({ seats, createEngine: () => engineWith([100, 100, 100], { deck: demoDeck }),
-    maxHands: setup.maxHands, actionDelayMs: 0, handDelayMs: 0, recording: { mode: "public" } })
+    maxHands: setup.maxHands, actionDelayMs: 0, handDelayMs: 0, recording: { mode: "public", directory } })
   const unsubscribe = acknowledge(controller)
   try {
     controller.startMatch()
@@ -356,13 +361,15 @@ test("mixed LocalBot and HTTP seats isolate strategy changes and ignore a cancel
     expect(history.records.some(row => row.type === "action-taken" && row.requestId === previous.requestId)).toBe(false)
     expect(controller.resume()).toBe(true)
     const final = await until(controller, state => state.phase === "match-ended")
-    expect(final).toMatchObject({ completedHands: 2, recording: { mode: "public", status: "unsupported" } })
+    expect(final).toMatchObject({ completedHands: 2, recording: { mode: "public" } })
     expect(inputs.some(row => row.observation.handId === 2 && row.memory?.completedHands === 1)).toBe(true)
     expect(controller.inspectionHistory("three").length).toBeGreaterThan(0)
   } finally {
     releaseFirst()
     unsubscribe()
     controller.exit()
+    await controller.flushRecording()
+    await rm(directory, { force: true, recursive: true })
     mock.stop(true)
   }
 })

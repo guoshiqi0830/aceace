@@ -1,6 +1,6 @@
-import type { BatchIdentity, PresentationBatch } from "./controller"
-import type { DecisionAttempt, MatchHistory, MatchRecord } from "./match-history"
-import type { ReadMatch } from "./match-reader"
+import type { BatchIdentity, DecisionRecord, PresentationBatch } from "./controller"
+import type { DecisionAttempt, MatchHistory } from "./match-history"
+import { recordedEvent, recordedOpening, type ReadMatch } from "./match-reader"
 import { applyVisibleEvent } from "./presentation"
 import type { StrategyVersion } from "./trace"
 import type { TableView, VisibleGameEvent } from "./views"
@@ -11,6 +11,7 @@ interface Frame {
   readonly events: VisibleGameEvent[]
   lastSequence: number
   requestId?: number
+  decision?: DecisionRecord
 }
 
 interface HandCheckpoint {
@@ -26,31 +27,8 @@ export interface ReplayState {
   readonly omniscient: boolean
   readonly batch: PresentationBatch | null
   readonly decisionId?: number
+  readonly decisions: readonly DecisionRecord[]
   readonly currentAction: TableView["history"][number] | undefined
-}
-
-function visible(record: MatchRecord): VisibleGameEvent | undefined {
-  switch (record.type) {
-    case "action-taken": {
-      const { type, seatId, handId, actionVersion, action, street, amount, stack, streetContribution, pot } = record
-      return { type, seatId, handId, actionVersion, action, street, amount, stack, streetContribution, pot }
-    }
-    case "match-ended":
-      return record.result.kind === "bust" ? { type: "match-ended", handId: record.handId, winner: record.result.winner } : undefined
-    case "acting-seat-changed":
-    case "hand-started":
-    case "blind-posted":
-    case "hole-cards-dealt":
-    case "hole-cards-revealed":
-    case "board-revealed":
-    case "uncalled-returned":
-    case "hand-settled": {
-      const { matchId: _match, sequence: _sequence, at: _at, ...event } = record
-      return event
-    }
-    default:
-      return
-  }
 }
 
 function forSpectator(event: VisibleGameEvent, omniscient: boolean): VisibleGameEvent {
@@ -72,9 +50,7 @@ export class ReplayController {
 
   constructor(readonly match: ReadMatch, private readonly paceMs = 320) {
     const { config } = match.metadata
-    this.#initial = { blinds: config.blinds, players: config.startingStacks.map(player => ({
-      ...player, cards: [], contribution: 0, streetContribution: 0,
-    })), hand: null, history: [], winner: null }
+    this.#initial = recordedOpening(match.metadata)
     for (const seat of config.seats) {
       if (seat.strategy) this.#strategies.set(seat.seatId, [{ sequence: 0, strategy: { seatId: seat.seatId, ...seat.strategy } }])
     }
@@ -101,10 +77,17 @@ export class ReplayController {
         frame = { handId: record.handId, events: [], lastSequence: record.sequence,
           ...(record.type === "action-taken" ? { requestId: record.requestId } : {}) }
         this.#frames.push(frame)
-        if (record.type === "action-taken" && record.requestId !== undefined) this.#committed.set(record.requestId, record.sequence)
+        if (record.type === "action-taken") {
+          if (record.requestId !== undefined) this.#committed.set(record.requestId, record.sequence)
+          const finished = record.requestId === undefined ? undefined : this.#attempts.get(record.requestId)?.finished
+          frame.decision = { matchId: 0, handId: record.handId, seatId: record.seatId, actionVersion: record.actionVersion,
+            action: record.action, source: record.source, requestId: record.requestId,
+            ...(finished ? { elapsedMs: finished.elapsedMs, usage: finished.usage, failure: finished.failure } : {}),
+          }
+        }
       }
 
-      const event = visible(record)
+      const event = recordedEvent(record)
       if (event && frame) {
         frame.events.push(event)
         frame.lastSequence = record.sequence
@@ -119,7 +102,7 @@ export class ReplayController {
       for (const event of entry.events) table = applyVisibleEvent(table, forSpectator(event, false))
     }
     this.#state = { table: this.#initial, total: this.#frames.length, position: 0,
-      playing: false, omniscient: false, batch: null, currentAction: undefined }
+      playing: false, omniscient: false, batch: null, currentAction: undefined, decisions: [] }
   }
 
   getState(): ReplayState { return structuredClone(this.#state) }
@@ -164,8 +147,10 @@ export class ReplayController {
       ? events.reduce(applyVisibleEvent, before) : this.#viewAt(position, omniscient)
     const batch = animate && events?.length ? { matchId: 0, batchId: ++this.#batch, before, after: table, events } : null
     const currentAction = frame?.events.find(event => event.type === "action-taken")
+    const start = frame && this.#hands.get(frame.handId)!.position
+    const decisions = start === undefined ? [] : this.#frames.slice(start - 1, position).flatMap(row => row.decision ? [row.decision] : [])
     this.#publish({ total, position, table, batch, omniscient, playing: playing && position < total,
-      decisionId: frame?.requestId, currentAction })
+      decisionId: frame?.requestId, currentAction, decisions })
     this.#queue()
   }
 

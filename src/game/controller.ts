@@ -284,7 +284,7 @@ export class GameController {
       if (model) this.#history.startStrategy(seat.seatId, model.strategyPrompt ?? "")
     }
     this.#startRecording(this.#history)
-    return this.#publishTransition(first, projectTable(initial, this.#state.viewpoint, []))
+    return this.#publishTransition(first, projectTable(initial, this.#state.viewpoint, [], true))
   }
 
   nextHand(): boolean {
@@ -317,7 +317,7 @@ export class GameController {
     if (phase !== "human-eliminated" || !table || !this.#engine || confirmLobby) return false
     const viewpoint = { kind: "spectator" } as const
     this.#publish({ ...this.#state, phase: "between-hands", viewpoint, playback: "paused",
-      table: projectTable(this.#engine.getSnapshot(), viewpoint, table.history) })
+      table: projectTable(this.#engine.getSnapshot(), viewpoint, table.history, true) })
     return true
   }
 
@@ -385,13 +385,7 @@ export class GameController {
     this.#recorder = undefined
     const options = this.options.recording
     if (!options || options.mode === "off") return
-    if (this.#seats.length > 2) {
-      this.#state = { ...this.#state, recording: {
-        mode: options.mode, status: "unsupported", message: "Disk recording is unavailable for multiplayer matches",
-      } }
-      return
-    }
-    const codex = this.#seats.some(seat => seat.type === "agent" && seat.agent instanceof CodexAgent)
+    const codex = this.#seats.some(seat => seat.type === "agent" && (seat.agent instanceof CodexAgent || seat.agent.modelInfo?.provider === "codex"))
     const mode = options.mode === "full" && codex ? "public" : options.mode
     const seats = options.seats ?? (() => this.#seats.map(seat => {
       const { seatId, name, type } = seat
@@ -527,7 +521,7 @@ export class GameController {
       })
     }
     this.#history?.accept(transition, record?.requestId, record?.source)
-    const table = projectTable(transition.snapshot, viewpoint, history)
+    const table = projectTable(transition.snapshot, viewpoint, history, true)
     const batch = { matchId, batchId: ++this.#batchId, before, after: table, events }
     this.#publish({ ...this.#state, table, batch, completedHands, endReason, result, decisions, thinking: false, phase: table.hand?.result ? "settling" : "presenting" })
     return true
@@ -571,7 +565,7 @@ export class GameController {
         history.decisionSent({ ...request.turn, requestId: request.id }, {
           provider: payload.provider, model: model.text, protocol: protocol.text, input: input.text, parameters,
           promptVersion: request.strategy?.version ?? 1,
-        }, model.redacted || protocol.redacted || input.redacted || JSON.stringify(parameters) !== JSON.stringify(payload.parameters))
+        }, model.redacted || protocol.redacted || input.redacted || JSON.stringify(parameters) !== JSON.stringify(payload.parameters), model.truncated || protocol.truncated || input.truncated)
       },
       received: reply => {
         if (sent && active() && !request.response && this.#clock.now() - request.started < request.seat.timeoutMs) {

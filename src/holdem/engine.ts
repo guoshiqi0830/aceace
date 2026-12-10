@@ -77,6 +77,15 @@ export interface MatchResult {
   readonly rankings: readonly (SeatStack & { readonly rank: number })[]
 }
 
+export function rankStacks(players: readonly SeatStack[]): MatchResult["rankings"] {
+  const descending = [...players].sort((first, second) => second.stack - first.stack)
+  let rank = 0
+  return descending.map(({ seatId, stack }, index) => {
+    if (index === 0 || descending[index - 1].stack !== stack) rank = index + 1
+    return { seatId, stack, rank }
+  })
+}
+
 interface HandSnapshot {
   readonly id: number
   readonly actionVersion: number
@@ -121,7 +130,7 @@ export type GameEvent = { readonly handId: number } & (
   | ({ readonly type: "blind-posted"; readonly blind: "small" | "big" } & ChipMovement)
   | { readonly type: "hole-cards-dealt"; readonly hands: readonly SeatCards[]; readonly dealOrder?: readonly SeatId[] }
   | { readonly type: "hole-cards-revealed"; readonly hands: readonly SeatCards[] }
-  | { readonly type: "acting-seat-changed"; readonly seatId: SeatId; readonly actionVersion: number }
+  | { readonly type: "acting-seat-changed"; readonly seatId: SeatId; readonly actionVersion: number; readonly callAmount?: number }
   | ({ readonly type: "action-taken"; readonly action: Action; readonly actionVersion: number } & ChipMovement)
   | { readonly type: "board-revealed"; readonly street: Exclude<Street, "preflop">; readonly cards: readonly Card[] }
   | ({ readonly type: "uncalled-returned" } & ChipMovement)
@@ -292,7 +301,7 @@ export class HoldemEngine {
       for (const seat of dealOrder) this.#players[seat].holeCards.push(hand.deck[hand.nextCard++])
     }
     events.push({ type: "hole-cards-dealt", handId: hand.id, hands: this.#seatCards(participants),
-      ...(this.#players.length > 2 ? { dealOrder: dealOrder.map(seat => this.#players[seat].seatId) } : {}),
+      dealOrder: dealOrder.map(seat => this.#players[seat].seatId),
     })
     this.#advance(hand, bigBlind, events)
     return this.#accepted(events)
@@ -396,7 +405,9 @@ export class HoldemEngine {
   #actNext(hand: HandState, events: GameEvent[], seat: number) {
     hand.acting = seat
     hand.actionVersion++
-    events.push({ type: "acting-seat-changed", handId: hand.id, seatId: this.#players[seat].seatId, actionVersion: hand.actionVersion })
+    const call = this.#legalActions(hand).find(action => action.type === "call")
+    events.push({ type: "acting-seat-changed", handId: hand.id, seatId: this.#players[seat].seatId, actionVersion: hand.actionVersion,
+      callAmount: call && "amount" in call ? call.amount : 0 })
   }
 
   #revealNextStreet(hand: HandState, events: GameEvent[]) {
@@ -481,13 +492,7 @@ export class HoldemEngine {
     const survivors = players.filter(({ stack }) => stack > 0)
     if (survivors.length === 1 || hand.id === this.#maxHands) {
       this.#winner = survivors.length === 1 ? survivors[0].seatId : null
-      const descending = [...players].sort((first, second) => second.stack - first.stack)
-      let rank = 0
-      const rankings = descending.map(({ seatId, stack }, index) => {
-        if (index === 0 || descending[index - 1].stack !== stack) rank = index + 1
-        return { seatId, stack, rank }
-      })
-      this.#result = { reason: this.#winner === null ? "hand-limit" : "bust", rankings }
+      this.#result = { reason: this.#winner === null ? "hand-limit" : "bust", rankings: rankStacks(players) }
       events.push({ type: "match-ended", handId: hand.id, winner: this.#winner })
     }
   }
@@ -501,7 +506,7 @@ export class HoldemEngine {
   }
 
   #movement({ seatId, stack, streetContribution, status }: PlayerState, amount: number): ChipMovement {
-    return { seatId, stack, streetContribution, amount, pot: this.#pot(), ...(this.#players.length > 2 ? { status } : {}) }
+    return { seatId, stack, streetContribution, amount, pot: this.#pot(), status }
   }
 
   #pot(): number {

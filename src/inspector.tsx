@@ -109,6 +109,7 @@ function Context(props: { decision: DecisionAttempt; raw: boolean }) {
   return <Show when={sent()} fallback={<Content text="No model request was captured for this attempt." muted />}>
     {entry => <>
       <Show when={entry().redacted}><Content text="Recorded request contains redactions." muted /></Show>
+      <Show when={entry().truncated}><Content text="Recorded request is truncated." muted /></Show>
       <Show when={!props.raw && parsed()} fallback={<Section label="Actual user input"><Content text={entry().request.input} /></Section>}>
         {input => {
           const view = () => input().observation
@@ -118,6 +119,14 @@ function Context(props: { decision: DecisionAttempt; raw: boolean }) {
               <Content text={`Pot ${view().pot} · To call ${view().toCall} · Blinds ${view().blinds?.small}/${view().blinds?.big} · Button ${view().dealerSeat}`} />
               <Content text={view().players.map(player => `${player.seatId}  ${player.stack} chips · ${player.streetContribution} in street · ${player.contribution} in hand`).join("\n")} />
             </Section>
+            <Show when={view().pots}>
+              {pots => <>
+                <Section label="Current contribution layers"><Content text={JSON.stringify(pots().current, null, 2) ?? "Unavailable"} /></Section>
+                <Show when={pots().ifCall}>
+                  <Section label="If called"><Content text={JSON.stringify(pots().ifCall, null, 2)} /></Section>
+                </Show>
+              </>}
+            </Show>
             <Section label="Legal actions">
               <Content text={view().legalActions.map(action => "minTo" in action ? `${title(action.type)} to ${action.minTo}–${action.maxTo}`
                 : "amount" in action ? `${title(action.type)} ${action.amount}` : title(action.type)).join(" · ")} />

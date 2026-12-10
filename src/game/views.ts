@@ -14,7 +14,7 @@ export type PublicAction = Extract<GameEvent, { type: "action-taken" }> & { read
 
 type VisibleHandOutcome = HandOutcome & Partial<Pick<HandResult, "pots" | "players" | "eliminatedSeats">>
 
-export type RecordedSettlement = Omit<Extract<GameEvent, { type: "hand-settled" }>, "result"> & { readonly result: HandOutcome }
+export type RecordedSettlement = Omit<Extract<GameEvent, { type: "hand-settled" }>, "result"> & { readonly result: VisibleHandOutcome }
 
 type HandSeats = Pick<Hand, "smallBlindSeat" | "bigBlindSeat" | "participatingSeats">
 type CallProjection = { readonly seatId: SeatId; readonly amount: number; readonly layers: PotView }
@@ -125,26 +125,26 @@ export function observePlayer(snapshot: MatchSnapshot, seatId: SeatId, history: 
   })
 }
 
-export function projectTable(snapshot: MatchSnapshot, viewpoint: Viewpoint, history: readonly PublicAction[]): TableView {
+export function projectTable(snapshot: MatchSnapshot, viewpoint: Viewpoint, history: readonly PublicAction[], detailed = snapshot.players.length > 2): TableView {
   const { hand } = snapshot
   const viewer = viewpoint.kind === "player" ? viewpoint.seatId : null
-  const call = hand && snapshot.players.length > 2 ? ifCall(hand, snapshot.players) : undefined
+  const call = hand && detailed ? ifCall(hand, snapshot.players) : undefined
   return structuredClone({
     blinds: snapshot.blinds,
     winner: snapshot.winner,
-    ...(snapshot.players.length > 2 && snapshot.result ? { matchResult: snapshot.result } : {}),
+    ...(detailed && snapshot.result ? { matchResult: snapshot.result } : {}),
     history,
     players: snapshot.players.map((player) => ({
       ...publicPlayer(player),
-      ...(snapshot.players.length > 2 ? { status: player.status } : {}),
+      ...(detailed ? { status: player.status } : {}),
       cards: player.seatId === viewer || hand?.result?.reason === "showdown" && hand.result.hands.some(revealed => revealed.seatId === player.seatId)
         ? player.holeCards : player.holeCards.map(() => null),
     })),
     hand: hand && {
       id: hand.id, actionVersion: hand.actionVersion, dealerSeat: hand.dealerSeat, actingSeat: hand.actingSeat,
-      street: hand.street, board: hand.board, pot: hand.pot, result: hand.result && (snapshot.players.length > 2 ? hand.result : headsUpOutcome(hand.result)),
+      street: hand.street, board: hand.board, pot: hand.pot, result: hand.result && (detailed ? hand.result : headsUpOutcome(hand.result)),
       legalActions: hand.actingSeat === viewer ? hand.legalActions : [],
-      ...(snapshot.players.length > 2 ? {
+      ...(detailed ? {
         positions: positions(hand), layers: potView(snapshot.players),
         ...(call ? { ifCall: call } : {}),
       } : {}),
@@ -154,7 +154,7 @@ export function projectTable(snapshot: MatchSnapshot, viewpoint: Viewpoint, hist
 
 export function projectEvents(events: readonly GameEvent[], viewpoint: Viewpoint, initialStreet: Street, snapshot?: MatchSnapshot): VisibleGameEvent[] {
   const viewer = viewpoint.kind === "player" ? viewpoint.seatId : null
-  const hand = snapshot && snapshot.players.length > 2 ? snapshot.hand : null
+  const hand = snapshot?.hand
   let street = initialStreet
   return events.map((event) => {
     switch (event.type) {
@@ -167,23 +167,29 @@ export function projectEvents(events: readonly GameEvent[], viewpoint: Viewpoint
       case "hole-cards-dealt":
         return {
           type: event.type, handId: event.handId,
-          ...(event.dealOrder ? { dealOrder: event.dealOrder } : {}),
+          ...(hand && event.dealOrder ? { dealOrder: event.dealOrder } : {}),
           hands: event.hands.map(({ seatId, cards }) => ({ seatId, cards: seatId === viewer ? [...cards] : cards.map(() => null) })),
         }
-      case "action-taken":
-        return { ...event, street }
+      case "action-taken": {
+        const { status, ...action } = event
+        return { ...action, street, ...(hand && status ? { status } : {}) }
+      }
       case "hand-settled":
         return { ...event, result: hand ? event.result : headsUpOutcome(event.result) }
       case "acting-seat-changed": {
-        if (!hand || !snapshot || hand.actionVersion !== event.actionVersion || hand.actingSeat !== event.seatId) return event
+        const { callAmount: _amount, ...turn } = event
+        if (!hand || !snapshot || hand.actionVersion !== event.actionVersion || hand.actingSeat !== event.seatId) return turn
         const call = ifCall(hand, snapshot.players)
-        return { ...event, legalActions: event.seatId === viewer ? hand.legalActions : [], ...(call ? { ifCall: call } : {}) }
+        return { ...turn, legalActions: event.seatId === viewer ? hand.legalActions : [], ...(call ? { ifCall: call } : {}) }
       }
       case "match-ended":
         return hand && snapshot?.result ? { ...event, result: snapshot.result } : event
       case "blind-posted":
+      case "uncalled-returned": {
+        const { status, ...movement } = event
+        return { ...movement, ...(hand && status ? { status } : {}) }
+      }
       case "hole-cards-revealed":
-      case "uncalled-returned":
         return event
     }
   })

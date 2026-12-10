@@ -97,7 +97,7 @@ test("serializes the actual mock requests, legal and fallback replies, and a sep
         const path = recording!.path!
         const match = await readMatch(path)
         expect(match.issues).toEqual([])
-        expect(match.metadata).toMatchObject({ schemaVersion: 1, status: "completed", completedHands: 3 })
+        expect(match.metadata).toMatchObject({ schemaVersion: 2, status: "completed", completedHands: 3 })
         expect((await stat(path)).mode & 0o777).toBe(0o700)
         for (const name of ["metadata.json", "events.jsonl"]) {
           expect((await stat(join(path, name))).mode & 0o777).toBe(0o600)
