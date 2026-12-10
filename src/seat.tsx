@@ -1,12 +1,13 @@
 import { TextAttributes } from "@opentui/core"
 import { Show } from "solid-js"
 import { Card } from "./card"
-import type { DecisionRecord } from "./game/controller"
+import type { DecisionRecord, SeatLabel } from "./game/controller"
 import { decisionForAction } from "./game/presentation"
 import type { TablePlayer, TableView } from "./game/views"
 import type { HandOutcome } from "./holdem/engine"
 import { actionFeedback, animatedHoleCard, animatedStack, isAllIn, type MotionFrame } from "./table-animation"
 import type { SeatAnchors } from "./table-replay"
+import { accents, avatarGlyph } from "./player-identity"
 import { chips, colors, handRank, seatAction, signedChips, visibleActionLabel } from "./table-theme"
 
 export function Seat(props: {
@@ -15,6 +16,9 @@ export function Seat(props: {
   view: TableView
   hand: NonNullable<TableView["hand"]>
   compact: boolean
+  arena?: boolean
+  thinking?: boolean
+  identity?: SeatLabel
   lower?: boolean
   featured?: boolean
   delta?: number
@@ -28,10 +32,10 @@ export function Seat(props: {
   const flash = () => actionFeedback(props.motion, props.player.seatId)
   const win = () => {
     const effect = props.motion?.effect
-    return effect?.kind === "award" && effect.win?.seatId === props.player.seatId ? effect.win : undefined
+    return effect?.kind === "award" ? effect.wins.find(win => win.seatId === props.player.seatId) : undefined
   }
   const folding = () => flash()?.action.type === "fold"
-  const dimCards = () => folding() && (props.motion?.progress ?? 0) >= 0.2
+  const dimCards = () => folded() || folding() && (props.motion?.progress ?? 0) >= 0.2
   const flashLabel = () => {
     const entry = flash()
     if (!entry) return
@@ -47,13 +51,26 @@ export function Seat(props: {
     if (entry?.action.type === "check" || win()) return colors.empty
     return folding() ? colors.panel : undefined
   }
-  const position = () => props.player.seatId === props.hand.dealerSeat ? "D/SB" : "BB"
+  const position = () => {
+    const { positions, dealerSeat } = props.hand
+    if (!positions) return props.player.seatId === dealerSeat ? "D/SB" : "BB"
+    const id = props.player.seatId
+    return [id === dealerSeat && "D", id === positions.smallBlindSeat && "SB", id === positions.bigBlindSeat && "BB"]
+      .filter(Boolean).join("/") || "·"
+  }
+  const out = () => props.player.status === "eliminated"
+  const folded = () => props.player.status === "folded"
+  const avatar = () => avatarGlyph(props.identity?.avatarId ?? (props.featured ? "spade" : "bot"))
+  const accent = () => props.identity?.accentColor ? accents[props.identity.accentColor].hex : colors.ink
   const lastAction = () => seatAction(props.view.history, props.player.seatId, props.hand.street)
   const lastDecision = () => {
     const entry = lastAction()
     return entry ? decisionForAction(entry, props.decisions) : undefined
   }
-  const stateLabel = () => won() ? (props.result!.winners.length === 1 ? "WINNER" : "SPLIT")
+  const stateLabel = () => props.arena ? (
+    out() ? "OUT" : folded() ? "FOLD" : props.player.status === "all-in" ? "ALL-IN"
+      : props.thinking ? "THINKING" : acting() ? "TO ACT" : won() ? "PAID" : props.hand.result ? "" : "ACTIVE"
+  ) : won() ? (props.result!.winners.length === 1 ? "WINNER" : "SPLIT")
     : lastAction()?.action.type === "fold" ? "FOLDED" : !props.hand.result && (props.player.stack === 0 || lastAction()?.stack === 0)
       ? "ALL-IN" : acting() ? "TO ACT" : ""
   const badge = () => {
@@ -67,6 +84,71 @@ export function Seat(props: {
 
   const card = (slot: number) => animatedHoleCard(props.motion, props.player.seatId, slot, props.player.cards[slot])
   const highlight = (slot: number) => won() && handValue()?.cards.includes(card(slot).card!)
+
+  const identity = () => <text width={2} flexShrink={0} fg={folded() || out() ? colors.dim : accent()} wrapMode="none" truncate>{avatar()}</text>
+  const holeCards = () => (
+    <Show when={!out() || props.player.cards.length > 0}>
+      <box flexDirection="row" gap={1} flexShrink={0}>
+        <Card compact={props.compact} featured={props.featured} card={card(0).card} flip={card(0).flip} highlight={highlight(0)} dim={dimCards()} anchor={box => { props.anchors.cards[0] = box }} />
+        <Card compact={props.compact} featured={props.featured} card={card(1).card} flip={card(1).flip} highlight={highlight(1)} dim={dimCards()} anchor={box => { props.anchors.cards[1] = box }} />
+      </box>
+    </Show>
+  )
+  const latest = () => {
+    const action = lastAction()
+    return action && action.action.type !== "fold" ? `${lastDecision()?.source === "fallback" ? "! " : ""}${visibleActionLabel(action)}` : ""
+  }
+  const seatColor = () => folded() || out() ? colors.dim : acting() || won() || win() || flash() ? colors.gold : accent()
+
+  if (props.arena) return (
+    <Show when={props.compact} fallback={
+      <box width="100%" alignItems="center" minWidth={0} height={6}
+        justifyContent="center" gap={0} backgroundColor={acting() ? colors.empty : undefined}
+        flexDirection={props.lower ? "column-reverse" : "column"}>
+        <box width="100%" alignItems="center" minWidth={0} ref={box => { props.anchors.label = box }}>
+          <box flexDirection="row" alignItems="center" minWidth={0} maxWidth="100%">
+            {identity()}
+            <text fg={seatColor()} attributes={TextAttributes.BOLD} wrapMode="none" truncate minWidth={0}>
+              {`${props.player.seatId} · ${props.name}`}
+            </text>
+          </box>
+          <box flexDirection="row" gap={1} maxWidth="100%" ref={box => {
+            props.anchors.chips = box; props.anchors.lower = props.lower === true
+          }}>
+            <text fg={out() ? colors.dim : colors.ink} wrapMode="none" truncate>
+              {`${position()}  ${chips(animatedStack(props.motion, props.player))}${props.delta !== undefined ? ` (${signedChips(props.delta)})` : props.player.streetContribution ? ` · ${chips(props.player.streetContribution)} in` : ""}`}
+            </text>
+          </box>
+          <text height={1} maxWidth="100%" fg={seatColor()} wrapMode="none" truncate>
+            {[badge(), handValue() ? handRank(handValue()!.category) : latest()].filter(Boolean).join(" · ")}
+          </text>
+        </box>
+        {holeCards()}
+      </box>
+    }>
+      <box width="100%" height={1} minWidth={0} paddingX={1} flexDirection="row" alignItems="center"
+        backgroundColor={acting() ? colors.empty : undefined}>
+        {identity()}
+        <text flexBasis={18} minWidth={9} maxWidth={22} fg={seatColor()} wrapMode="none" truncate>{`${props.player.seatId} · ${props.name}`}</text>
+        <text width={5} paddingLeft={1} flexShrink={0} fg={colors.muted} wrapMode="none" truncate>{position()}</text>
+        <box flexBasis={13} minWidth={8} maxWidth={15} ref={box => {
+          props.anchors.chips = box; props.anchors.lower = props.lower === true
+        }}>
+          <text fg={seatColor()} wrapMode="none" truncate>
+            {`${chips(animatedStack(props.motion, props.player))}${props.delta !== undefined ? ` (${signedChips(props.delta)})` : props.player.streetContribution ? `/${chips(props.player.streetContribution)}` : ""}`}
+          </text>
+        </box>
+        <box flexGrow={1} flexBasis={13} minWidth={6}>
+          <box alignSelf="flex-start" maxWidth="100%" ref={box => { props.anchors.label = box }}>
+            <text minWidth={0} maxWidth="100%" fg={seatColor()} wrapMode="none" truncate>
+              {[badge(), handValue() ? handRank(handValue()!.category) : latest()].filter(Boolean).join(" · ")}
+            </text>
+          </box>
+        </box>
+        <box width={11} flexShrink={0}>{holeCards()}</box>
+      </box>
+    </Show>
+  )
 
   return (
     <box alignItems="center" flexDirection={props.lower ? "column-reverse" : "column"} gap={props.compact ? 0 : 1}>
@@ -106,10 +188,7 @@ export function Seat(props: {
           </Show>
         </box>
       </box>
-      <box flexDirection="row" gap={1}>
-        <Card compact={props.compact} featured={props.featured} card={card(0).card} flip={card(0).flip} highlight={highlight(0)} dim={dimCards()} anchor={box => { props.anchors.cards[0] = box }} />
-        <Card compact={props.compact} featured={props.featured} card={card(1).card} flip={card(1).flip} highlight={highlight(1)} dim={dimCards()} anchor={box => { props.anchors.cards[1] = box }} />
-      </box>
+      {holeCards()}
     </box>
   )
 }

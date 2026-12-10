@@ -13,7 +13,7 @@ import { between, chipCount, chipPosition, type Point, type WinLevel } from "./c
 import type { EffectsConfig } from "./effects-config"
 import type { TableView, VisibleGameEvent } from "./game/views"
 import type { SeatId } from "./holdem/engine"
-import { animationFor, awardProgress, isAllIn, movingHoleCard, type AnimationSpeed, type MotionFrame } from "./table-animation"
+import { animationFor, awardProgress, awardWave, isAllIn, movingHoleCard, type AnimationSpeed, type MotionFrame } from "./table-animation"
 import { colors } from "./table-theme"
 
 export type SeatAnchors = { cards: BoxRenderable[]; chips?: BoxRenderable; label?: BoxRenderable; lower: boolean }
@@ -110,16 +110,23 @@ class TableMotion extends Renderable {
     } else if (effect.kind === "award") {
       const travel = awardProgress(this.current)
       if (effect.motion && travel >= 0) {
-        for (const chip of effect.result.awards) {
-          this.moveChips(buffer, chip.seatId, chip.amount, effect.bigBlind, travel, false, effect.win?.level)
+        const wave = awardWave(this.current)
+        if (wave) {
+          const limit = Math.floor(30 / Math.max(1, wave.awards.length))
+          for (const chip of wave.awards) {
+            this.moveChips(buffer, chip.seatId, chip.amount, effect.bigBlind, wave.progress, false,
+              effect.wins.find(win => win.seatId === chip.seatId)?.level, limit)
+          }
         }
       }
-      if (effect.win?.level === "Huge Win" && progress > 0.55) this.drawStars(buffer, effect.win.seatId, progress)
+      for (const win of effect.wins) {
+        if (win.level === "Huge Win" && progress > 0.55) this.drawStars(buffer, win.seatId, progress)
+      }
     }
   }
 
   private moveChips(buffer: OptimizedBuffer, seatId: SeatId, amount: number, bigBlind: number,
-    progress: number, intoPot: boolean, accent?: WinLevel | "All-in") {
+    progress: number, intoPot: boolean, accent?: WinLevel | "All-in", limit = 12) {
     if (!this.anchors || amount === 0) return
     const { pot, seats, board } = this.anchors
     const seat = seats.get(seatId)
@@ -128,13 +135,21 @@ class TableMotion extends Renderable {
     let path = this.chipPaths.get(seatId)
     if (!path) {
       // Rolling numbers can change the width of both layout boxes during a move.
-      path = { player: beside(seat.chips, side), pot: beside(pot, side) }
+      if (seats.size <= 2) path = { player: beside(seat.chips, side), pot: beside(pot, side) }
+      else {
+        const tableCenter = center(pot)
+        const stackCenter = center(seat.chips)
+        const direction = Math.sign(stackCenter.y - tableCenter.y) || 1
+        const aim = Math.sign(stackCenter.x - tableCenter.x)
+        path = { player: { x: stackCenter.x, y: stackCenter.y - direction },
+          pot: { x: tableCenter.x + aim * 2, y: tableCenter.y + direction } }
+      }
       this.chipPaths.set(seatId, path)
     }
     const from = intoPot ? path.player : path.pot
     const to = intoPot ? path.pot : path.player
     const obstacles = [pot, ...board, ...Array.from(seats.values()).flatMap(item => [item.chips, item.label, ...item.cards])]
-    const count = chipCount(amount, bigBlind, accent)
+    const count = Math.min(limit, chipCount(amount, bigBlind, accent))
     for (let index = count - 1; index >= 0; index--) {
       const point = chipPosition(from, to, progress, index, count)
       if (point && !obstacles.some(box => box && onBox(box, point, 1))) {

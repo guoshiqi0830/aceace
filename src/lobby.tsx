@@ -1,7 +1,10 @@
 import { TextAttributes } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid"
-import { For, Show, createSignal } from "solid-js"
+import { For, Show, createSignal, onCleanup } from "solid-js"
 import { localProfile, type LoadedConfig } from "./config"
+import { checkCodexLogin } from "./game/codex-agent"
+import type { CredentialStore } from "./game/credentials"
+import { availableProfile, fillSeats, randomProfiles, type LobbySeats } from "./lobby-seats"
 import type { MatchSelection } from "./game/match-setup"
 import { animationLabel, type AnimationSpeed } from "./table-animation"
 import { tableFits } from "./table-layout"
@@ -14,16 +17,15 @@ const menu = [
 
 export interface LobbyDraft {
   readonly menu: typeof menu[number]["id"]
-  readonly first: string
-  readonly second: string
-  readonly humanLimit: string
-  readonly spectatorLimit: string
+  readonly human: LobbySeats
+  readonly spectator: LobbySeats
 }
 
-type Row = "menu" | "first" | "second" | "limit"
+type Row = "menu" | "count" | "limit" | number
 
 export function Lobby(props: {
   config: LoadedConfig
+  credentials: CredentialStore
   draft: LobbyDraft
   update: (patch: Partial<LobbyDraft>) => void
   speed: AnimationSpeed
@@ -40,18 +42,40 @@ export function Lobby(props: {
   const fits = () => tableFits(dimensions().width, dimensions().height)
   const page = () => props.draft.menu
   const profiles = () => [localProfile, ...props.config.data.players]
-  const rows = (): readonly Row[] => {
-    if (page() === "human") return ["menu", "second", "limit"]
-    if (page() === "spectator") return ["menu", "first", "second", "limit"]
-    return ["menu"]
-  }
-  const limit = () => page() === "human" ? props.draft.humanLimit : props.draft.spectatorLimit
-  const selected = (row: "first" | "second") => profiles().find(profile => profile.id === props.draft[row]) ?? localProfile
-  const label = (row: "first" | "second") => {
-    const profile = selected(row)
+  const mode = () => page() === "spectator" ? "spectator" : "human"
+  const playable = () => page() === "human" || page() === "spectator"
+  const seats = () => props.draft[mode()]
+  const offset = () => mode() === "human" ? 1 : 0
+  const change = (patch: Partial<LobbySeats>) => props.update({ [mode()]: { ...seats(), ...patch } })
+  const rows = (): readonly Row[] => playable()
+    ? ["menu", "count", ...Array.from({ length: seats().count - offset() }, (_, index) => index + offset()), "limit"] : ["menu"]
+  const limit = () => seats().limit
+  const selected = (index: number) => availableProfile(props.config.data, seats().profiles[index])
+  const label = (index: number) => {
+    const profile = selected(index)
     const model = props.config.data.models.find(model => model.id === profile.modelId)
     return model ? `${profile.name} · ${model.name}${profile.strategyPrompt ? " · Custom strategy" : ""}`
       : profile.id === localProfile.id ? "Local Bot · Offline" : `${profile.name} · Local Bot`
+  }
+  const [checking, setChecking] = createSignal(false)
+  const abort = new AbortController()
+  onCleanup(() => abort.abort())
+  async function chooseRandom() {
+    const selectedMode = mode()
+    let codexAvailable = false
+    setChecking(true)
+    try {
+      if (props.config.data.models.some(model => model.provider === "codex")) {
+        await checkCodexLogin(AbortSignal.any([abort.signal, AbortSignal.timeout(600)]))
+        codexAvailable = true
+      }
+    } catch { /* A local login check is enough to exclude an unavailable Codex profile. */ }
+    if (!abort.signal.aborted) {
+      setChecking(false)
+      if (playable() && mode() === selectedMode) {
+        props.update({ [selectedMode]: fillSeats(seats(), offset(), randomProfiles(props.config.data, props.credentials, codexAvailable)) })
+      }
+    }
   }
 
   useKeyboard(key => {
@@ -65,6 +89,13 @@ export function Lobby(props: {
     if (key.name === "m" && focus() !== "limit") {
       key.preventDefault()
       props.cycleSpeed()
+      return
+    }
+    if (playable() && focus() !== "limit" && (key.name === "l" || key.name === "r")) {
+      key.preventDefault()
+      setError("")
+      if (key.name === "l") props.update({ [mode()]: fillSeats(seats(), offset(), [localProfile.id]) })
+      else if (!checking()) void chooseRandom()
       return
     }
     if (key.name === "up" || key.name === "down" || key.name === "tab") {
@@ -82,19 +113,21 @@ export function Lobby(props: {
       if (row === "menu") {
         const index = menu.findIndex(item => item.id === page())
         props.update({ menu: menu[(index + menu.length + step) % menu.length].id })
-      } else if (row === "first" || row === "second") {
+      } else if (row === "count") {
+        change({ count: Math.min(6, Math.max(2, seats().count + step)) })
+      } else if (typeof row === "number") {
         const choices = profiles()
         const index = choices.findIndex(profile => profile.id === selected(row).id)
-        props.update({ [row]: choices[(index + choices.length + step) % choices.length].id })
+        change({ profiles: seats().profiles.map((id, seat) => seat === row ? choices[(index + choices.length + step) % choices.length].id : id) })
       }
       return
     }
     if (key.name !== "return") return
     key.preventDefault()
-    const mode = page()
-    if (mode === "settings") return props.openSettings()
-    if (mode === "history") return props.openHistory()
-    if (mode === "quit") { renderer.destroy(); return }
+    const selectedMode = page()
+    if (selectedMode === "settings") return props.openSettings()
+    if (selectedMode === "history") return props.openHistory()
+    if (selectedMode === "quit") { renderer.destroy(); return }
     const input = limit().trim()
     const maxHands = input ? Number(input) : null
     if (maxHands !== null && (!/^\d+$/.test(input) || !Number.isSafeInteger(maxHands) || maxHands < 1)) {
@@ -102,19 +135,19 @@ export function Lobby(props: {
       setError("Enter a positive hand limit or leave it blank")
       return
     }
-    setError(props.start({ mode, firstPlayer: selected("first").id, secondPlayer: selected("second").id, maxHands }) ?? "")
+    setError(props.start({ mode: selectedMode, playerIds: seats().profiles.slice(offset(), seats().count).map(id => availableProfile(props.config.data, id).id), maxHands }) ?? "")
   })
 
   return (
     <box width="100%" height="100%" paddingX={1} justifyContent="center" alignItems="center" backgroundColor={colors.background}>
       <Show when={fits()} fallback={<text fg={colors.gold}>AceAce · Enlarge pane · Esc exits</text>}>
-        <box width="100%" maxWidth={64} paddingX={dimensions().width >= 52 ? 2 : 1} paddingY={dimensions().height >= 22 ? 2 : 0}
+        <box width="100%" maxWidth={64} paddingX={dimensions().width >= 52 ? 2 : 1} paddingY={dimensions().height >= 25 ? 2 : 0}
           border borderStyle="rounded" borderColor={colors.border} backgroundColor={colors.felt}>
           <box flexDirection="row" justifyContent="space-between" gap={1}>
             <text fg={colors.gold} attributes={TextAttributes.BOLD}>♠  AceAce</text>
             <text fg={colors.muted}>5 / 10</text>
           </box>
-          <text fg={colors.ink}>Heads-up Hold’em</text>
+          <text fg={colors.ink}>No-limit Hold’em</text>
           <box flexDirection="row" gap={1} marginTop={1}>
             <For each={menu}>
               {item => <text fg={page() === item.id ? colors.blackSuit : colors.muted}
@@ -129,17 +162,17 @@ export function Lobby(props: {
             <For each={rows().slice(1)}>
               {row => <box flexDirection="row" height={1} gap={1} minWidth={0}>
                 <text width={12} flexShrink={0} fg={focus() === row ? colors.gold : colors.muted}>
-                  {`${focus() === row ? "›" : " "} ${row === "limit" ? "Max hands" : page() === "human" ? "Opponent" : row === "first" ? "Seat 1" : "Seat 2"}`}
+                  {`${focus() === row ? "›" : " "} ${row === "limit" ? "Max hands" : row === "count" ? "Players" : row === 1 && page() === "human" && seats().count === 2 ? "Opponent" : `Seat ${Number(row) + 1}`}`}
                 </text>
                 <Show when={row === "limit"} fallback={
                   <text fg={focus() === row ? colors.gold : colors.ink} flexShrink={1} wrapMode="none" truncate>
-                    {`${focus() === row ? "‹ " : ""}${label(row === "first" ? "first" : "second")}${focus() === row ? " ›" : ""}`}
+                    {`${focus() === row ? "‹ " : ""}${row === "count" ? String(seats().count) : label(Number(row))}${focus() === row ? " ›" : ""}`}
                   </text>
                 }>
                   <input width={10} value={limit()} focused={focus() === row} backgroundColor={colors.empty}
                     focusedBackgroundColor={colors.face} textColor={colors.ink} focusedTextColor={colors.blackSuit}
                     onInput={value => {
-                      props.update(page() === "human" ? { humanLimit: value } : { spectatorLimit: value })
+                      change({ limit: value })
                       setError("")
                     }} />
                   <text fg={colors.muted}>∞ if blank</text>
@@ -147,14 +180,18 @@ export function Lobby(props: {
               </box>}
             </For>
           </box>
-          <Show when={props.config.issues.length}>
+          <Show when={playable() && seats().count > 2 && props.config.data.game.recording !== "off"}>
+            <text fg={colors.gold} height={1} wrapMode="none" truncate>Multiplayer · Memory only · No disk recording</text>
+          </Show>
+          <Show when={props.config.issues.length && dimensions().height >= 20}>
             <text fg={colors.error} wrapMode="none" truncate>Configuration has issues · See Settings</text>
           </Show>
           <Show when={error()}><text fg={colors.error} wrapMode="none" truncate>{error()}</text></Show>
-          <text marginTop={1} fg={colors.gold} attributes={TextAttributes.BOLD}>
+          <text marginTop={dimensions().height >= 20 ? 1 : 0} fg={colors.gold} attributes={TextAttributes.BOLD}>
             {`Enter ${menu.find(item => item.id === page())!.label}`}
           </text>
           <text fg={colors.muted} wrapMode="none" truncate>↑/↓ Select · ←/→ Change</text>
+          <Show when={playable()}><text fg={colors.muted} wrapMode="none" truncate>{checking() ? "Checking profiles…" : "L All Local · R Random"}</text></Show>
           <text fg={colors.muted} wrapMode="none" truncate>{`M ${animationLabel[props.speed]} · Esc Quit`}</text>
         </box>
       </Show>

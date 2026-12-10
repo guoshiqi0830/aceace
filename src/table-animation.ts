@@ -1,8 +1,9 @@
+import type { ChipAmount } from "./holdem/pots"
 import { rollAmount, winLevel, type WinLevel } from "./chip-effects"
 import { defaultEffects, type AnimationSpeed, type EffectsConfig } from "./effects-config"
 import type { PublicAction, TablePlayer, TableView, VisibleGameEvent } from "./game/views"
 import type { Card } from "./holdem/cards"
-import type { HandOutcome, SeatId } from "./holdem/engine"
+import type { SeatId } from "./holdem/engine"
 
 export type { AnimationSpeed } from "./effects-config"
 export const animationLabel: Record<AnimationSpeed, string> = { normal: "Normal", fast: "Fast", off: "Off" }
@@ -17,7 +18,7 @@ type MotionEffect =
   | { readonly kind: "reveal"; readonly cards: readonly HoleCard[] }
   | { readonly kind: "board"; readonly offset: number; readonly cards: readonly Card[] }
   | { readonly kind: "chips"; readonly event: ChipEvent; readonly motion: boolean; readonly feedback: boolean; readonly bigBlind: number }
-  | { readonly kind: "award"; readonly result: HandOutcome; readonly stacks: Settlement["stacks"]; readonly win?: Win; readonly motion: boolean; readonly bigBlind: number }
+  | { readonly kind: "award"; readonly result: Settlement["result"]; readonly stacks: Settlement["stacks"]; readonly wins: readonly Win[]; readonly waves: readonly (readonly ChipAmount[])[]; readonly motion: boolean; readonly bigBlind: number }
 
 export type MotionFrame = { readonly effect: MotionEffect; readonly progress: number }
 export type AnimatedCard = { card: Card | null | undefined; flip: number }
@@ -34,16 +35,18 @@ export function animationFor(
   switch (event.type) {
     case "hole-cards-dealt": {
       if (!effects.motion) return
-      const seats = [...event.hands]
-      if (seats[0]?.seatId === view.hand?.dealerSeat) seats.reverse()
+      const seats = event.dealOrder
+        ? event.dealOrder.flatMap(id => event.hands.filter(hand => hand.seatId === id))
+        : [...event.hands]
+      if (!event.dealOrder && seats[0]?.seatId === view.hand?.dealerSeat) seats.reverse()
       const cards = [0, 1].flatMap(slot => seats.map(({ seatId, cards }) => ({ seatId, slot, card: cards[slot] })))
-      return animate({ kind: "deal", cards }, 780)
+      return animate({ kind: "deal", cards }, cards.length > 4 ? 1080 : 780)
     }
     case "hole-cards-revealed": {
       if (!effects.motion) return
       const cards = event.hands.flatMap(({ seatId, cards }) => cards.flatMap((card, slot) =>
         view.players.find(player => player.seatId === seatId)?.cards[slot] === null ? [{ seatId, slot, card }] : []))
-      if (cards.length) return animate({ kind: "reveal", cards }, 170 * cards.length)
+      if (cards.length) return animate({ kind: "reveal", cards }, Math.min(1050, 170 * cards.length))
       return
     }
     case "board-revealed":
@@ -60,16 +63,21 @@ export function animationFor(
       return animate({ kind: "chips", event, motion, feedback, bigBlind: view.blinds.big }, duration)
     }
     case "hand-settled": {
-      const winner = event.result.winners.length === 1 ? event.result.winners[0] : undefined
-      const initial = winner === undefined ? undefined : opening?.get(winner)
-      const final = event.stacks.find(player => player.seatId === winner)?.stack
-      const net = initial !== undefined && final !== undefined ? final - initial : 0
-      const level = effects.celebration ? winLevel(net, view.blinds.big) : undefined
-      const win = winner !== undefined && level ? { seatId: winner, net, level } : undefined
-      if (!effects.motion && !win) return
+      const wins = effects.celebration ? event.result.winners.flatMap(seatId => {
+        if (!event.result.players && event.result.winners.length !== 1) return []
+        const settlement = event.result.players?.find(row => row.seatId === seatId)
+        const initial = opening?.get(seatId)
+        const final = event.stacks.find(player => player.seatId === seatId)?.stack
+        const net = settlement?.net ?? (initial !== undefined && final !== undefined ? final - initial : 0)
+        const level = winLevel(net, view.blinds.big)
+        return level ? [{ seatId, net, level }] : []
+      }) : []
+      if (!effects.motion && !wins.length) return
+      const waves = event.result.pots?.map(pot => pot.awards) ?? [event.result.awards]
       const duration = event.result.reason === "showdown" ? 650 : 370
-      return animate({ kind: "award", result: event.result, stacks: event.stacks, win, motion: effects.motion, bigBlind: view.blinds.big },
-        win?.level === "Huge Win" ? Math.max(620, duration) : win?.level === "Big Win" ? Math.max(510, duration) : duration)
+      const emphasis = wins.some(win => win.level === "Huge Win") ? 620 : wins.some(win => win.level === "Big Win") ? 510 : 0
+      return animate({ kind: "award", result: event.result, stacks: event.stacks, wins, waves, motion: effects.motion, bigBlind: view.blinds.big },
+        Math.max(duration, emphasis, Math.min(1450, waves.length * 285)))
     }
   }
 }
@@ -91,14 +99,30 @@ export function awardProgress(frame: MotionFrame): number {
   return (frame.progress - start) / (1 - start)
 }
 
+export function awardWave(frame: MotionFrame) {
+  if (frame.effect.kind !== "award") return
+  const { waves } = frame.effect
+  const progress = Math.max(0, Math.min(1, awardProgress(frame))) * waves.length
+  const index = Math.min(waves.length - 1, Math.floor(progress))
+  return { index, progress: progress - index, awards: waves[index] }
+}
+
+function awardedChips(frame: MotionFrame, seatId?: SeatId): number {
+  if (frame.effect.kind !== "award") return 0
+  const wave = awardWave(frame)
+  if (!wave) return 0
+  return frame.effect.waves.slice(0, wave.index + 1).reduce((total, awards, index) =>
+    total + awards.filter(row => seatId === undefined || row.seatId === seatId).reduce((sum, row) =>
+      sum + (index < wave.index ? row.amount : rollAmount(0, row.amount, wave.progress)), 0), 0)
+}
+
 export function animatedStack(frame: MotionFrame | null, player: TablePlayer): number {
   const effect = frame?.effect
   if (frame && effect?.kind === "chips" && effect.motion && effect.event.seatId === player.seatId) {
     return rollAmount(player.stack, effect.event.stack, frame.progress)
   }
-  if (frame && effect?.kind === "award" && (effect.motion || effect.win?.seatId === player.seatId)) {
-    const stack = effect.stacks.find(seat => seat.seatId === player.seatId)?.stack ?? player.stack
-    return rollAmount(player.stack, stack, awardProgress(frame))
+  if (frame && effect?.kind === "award" && (effect.motion || effect.wins.length)) {
+    return player.stack + awardedChips(frame, player.seatId)
   }
   return player.stack
 }
@@ -106,7 +130,7 @@ export function animatedStack(frame: MotionFrame | null, player: TablePlayer): n
 export function animatedPot(frame: MotionFrame | null, pot: number): number {
   const effect = frame?.effect
   if (frame && effect?.kind === "chips" && effect.motion) return rollAmount(pot, effect.event.pot, frame.progress)
-  if (frame && effect?.kind === "award" && (effect.motion || effect.win)) return rollAmount(pot, 0, awardProgress(frame))
+  if (frame && effect?.kind === "award" && (effect.motion || effect.wins.length)) return pot - awardedChips(frame)
   return pot
 }
 

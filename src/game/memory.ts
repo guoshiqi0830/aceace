@@ -84,6 +84,7 @@ export interface SeatMemory {
   readonly omittedHands: number
   readonly recentHands: readonly RememberedHand[]
   readonly opponentStats?: OpponentStats // Existing heads-up payload.
+  readonly omittedOpponentStats?: number
   readonly opponentStatsBySeat?: Readonly<Record<SeatId, OpponentStats>>
 }
 
@@ -123,6 +124,7 @@ export function buildMemory(
     })) : []
   const memory = (recentHands: readonly RememberedHand[], stats: readonly OpponentStats[]): SeatMemory => ({
     completedHands, omittedHands: completedHands - recentHands.length, recentHands,
+    ...(stats.length < rows.length ? { omittedOpponentStats: rows.length - stats.length } : {}),
     ...(stats.length === 0 ? {} : multiplayer
       ? { opponentStatsBySeat: Object.fromEntries(stats.map(row => [row.seatId, row])) }
       : { opponentStats: stats[0] }),

@@ -2,6 +2,7 @@ import { CliRenderEvents, TextAttributes, type CliRendererFrameEvent } from "@op
 import { onResize, useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid"
 import { Show, batch, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { ActionPanel, actionPanelHeight } from "./action-panel"
+import { ArenaDetails, arenaRankingRows, potDetailRows } from "./arena-details"
 import { TableFelt } from "./table-felt"
 import { HistoryPanel } from "./history-panel"
 import { Inspector } from "./inspector"
@@ -11,7 +12,7 @@ import { latestVisibleDecision, TablePresentation } from "./game/presentation"
 import type { TablePlayer, TableView } from "./game/views"
 import { matchResult } from "./match-result"
 import { actionShortcut, isAmountEditKey, needsAllInConfirmation, type ActionMenu } from "./player-input"
-import { tableFits } from "./table-layout"
+import { tableLayout } from "./table-layout"
 import { animationLabel, type AnimationSpeed } from "./table-animation"
 import { defaultEffects, type EffectsConfig } from "./effects-config"
 import { useTableMotion, type TableAnchors } from "./table-replay"
@@ -34,6 +35,8 @@ export function PokerTable(props: {
   const [historyOpen, setHistoryOpen] = createSignal(false)
   const [inspectorOpen, setInspectorOpen] = createSignal(false)
   const [historyOffset, setHistoryOffset] = createSignal(0)
+  const [potOpen, setPotOpen] = createSignal(false)
+  const [potOffset, setPotOffset] = createSignal(0)
   const [selected, setSelected] = createSignal(0)
   const [menu, setMenu] = createSignal<ActionMenu>("actions")
   const [presetKey, setPresetKey] = createSignal("1")
@@ -52,12 +55,16 @@ export function PokerTable(props: {
     const view = state().viewpoint
     return view.kind === "player" ? view.seatId : null
   }
-  const wide = () => dimensions().width >= 94
-  const compact = () => dimensions().height < 29 || dimensions().width < 58
-  const fits = () => tableFits(dimensions().width, dimensions().height)
+  const arena = () => state().seats.length > 2
+  const layout = () => tableLayout(dimensions().width, dimensions().height, state().seats.length)
+  const wide = () => dimensions().width >= (arena() ? 124 : 94)
+  const compact = () => layout() === "compact"
+  const fits = () => layout() !== "too-small"
   const viewingHistory = historyOpen
   const historyRows = () => Math.max(1, dimensions().height - (compact() ? 1 : 2) - actionPanelHeight - 5)
   const hand = () => shown()?.hand
+  const potRows = () => shown() ? potDetailRows(shown()!) : []
+  const potBodyRows = () => Math.max(1, dimensions().height - (compact() ? 1 : 2) - actionPanelHeight - 3)
 
   const motion = useTableMotion()
   const presentation = new TablePresentation(view => batch(() => {
@@ -67,7 +74,9 @@ export function PokerTable(props: {
   let lastBatch = 0
   controller.setViewportAvailable(fits())
   const unsubscribe = controller.subscribe(next => {
+    const changedViewpoint = next.viewpoint.kind !== state().viewpoint.kind
     setState(next)
+    if (changedViewpoint && next.table && !next.batch) setShown(next.table)
     if (next.batch && next.batch.batchId !== lastBatch) {
       lastBatch = next.batch.batchId
       const start = next.batch.events.find(event => event.type === "hand-started")
@@ -95,7 +104,9 @@ export function PokerTable(props: {
     controller.exit()
   })
   onResize((width, height) => {
-    controller.setViewportAvailable(tableFits(width, height))
+    const available = tableLayout(width, height, state().seats.length) !== "too-small"
+    controller.setViewportAvailable(available)
+    if (!available) setPotOpen(false)
     presentation.skip()
   })
 
@@ -124,7 +135,7 @@ export function PokerTable(props: {
 
   createEffect(() => {
     const identity = prepared()
-    if (!identity || (humanSeat() !== null && hand()?.actingSeat === humanSeat() && (!fits() || viewingHistory() || state().confirmLobby))) return
+    if (!identity || (humanSeat() !== null && hand()?.actingSeat === humanSeat() && (!fits() || viewingHistory() || potOpen() || state().confirmLobby))) return
     // Only acknowledge a frame started after the new visible actions were prepared.
     afterRender(() => {
       controller.completePresentation(identity)
@@ -136,7 +147,7 @@ export function PokerTable(props: {
     const { phase, batch } = state()
     const queued = prepared()
     const showPrepared = queued && batch?.batchId === queued.batchId && batch.matchId === queued.matchId
-    return (phase === "player" || showPrepared) && hand()?.actingSeat === humanSeat() ? hand()?.legalActions ?? [] : []
+    return !potOpen() && (phase === "player" || showPrepared) && hand()?.actingSeat === humanSeat() ? hand()?.legalActions ?? [] : []
   }
   const visibleTurn = createMemo(() => {
     const current = hand()
@@ -194,18 +205,20 @@ export function PokerTable(props: {
     setNotice(null)
   }))
   const handId = createMemo(() => hand()?.id)
-  createEffect(on(handId, () => setHistoryOffset(0)))
+  createEffect(on(handId, () => { setHistoryOffset(0); setPotOffset(0) }))
 
   const handDelta = (player: TablePlayer) => {
     const start = opening()
     if (!start || !hand()?.result || start.handId !== hand()?.id) return
+    const authoritative = hand()?.result?.players?.find(row => row.seatId === player.seatId)
+    if (authoritative) return authoritative.net
     const initial = start.stacks.get(player.seatId)
     if (initial !== undefined) return player.stack - initial
   }
   const finalResult = createMemo(() => {
     const view = shown()
     const { phase, endReason, completedHands } = state()
-    if (phase !== "match-ended" || !endReason || !view) return
+    if (arena() || phase !== "match-ended" || !endReason || !view) return
     const result = matchResult(view, endReason, matchOpening())
     const winner = result.seatId
     const outcome = winner === null ? "Tie" : winner === humanSeat() ? (endReason === "bust" ? "You win" : "You lead")
@@ -218,7 +231,7 @@ export function PokerTable(props: {
   })
   const status = () => {
     const { phase, playback } = state()
-    if (phase === "match-ended") return ""
+    if (phase === "match-ended") return arena() ? "Enter Lobby · D Last pots" : ""
     if (phase === "between-hands" || hand()?.result) return ""
     if (phase === "settling") return "Settling hand…"
     if (phase === "player") return "Your turn"
@@ -264,7 +277,7 @@ export function PokerTable(props: {
       if (key.name === "return") controller.leaveMatch()
       return
     }
-    if (fits() && phase === "player" && !viewingHistory() && menu() === "custom") {
+    if (fits() && phase === "player" && !viewingHistory() && !potOpen() && menu() === "custom") {
       if (isAmountEditKey(key.name)) return
       key.preventDefault()
       if (key.name === "escape") setMenu("actions")
@@ -280,7 +293,8 @@ export function PokerTable(props: {
     }
     if (key.name === "escape") {
       key.preventDefault()
-      if (fits() && viewingHistory()) setHistoryOpen(false)
+      if (potOpen()) setPotOpen(false)
+      else if (fits() && viewingHistory()) setHistoryOpen(false)
       else if (fits() && phase === "player" && menu() !== "actions") setMenu("actions")
       else renderer.destroy()
       return
@@ -293,8 +307,32 @@ export function PokerTable(props: {
     }
     if (key.name === "b" && state().table) {
       key.preventDefault()
-      controller.requestLobby()
+      if (phase === "human-eliminated") controller.endAfterElimination()
+      else controller.requestLobby()
       presentation.skip()
+      return
+    }
+    if (phase === "human-eliminated" && key.name === "return") {
+      key.preventDefault()
+      controller.continueWatching()
+      return
+    }
+    if (arena() && fits() && key.name === "d" && hand()) {
+      key.preventDefault()
+      if (!potOpen()) {
+        controller.pause()
+        presentation.skip()
+        setPotOffset(0)
+      }
+      setPotOpen(!potOpen())
+      return
+    }
+    if (potOpen()) {
+      const step = { pageup: -potBodyRows(), pagedown: potBodyRows(), up: -1, down: 1 }[key.name]
+      if (step !== undefined) {
+        key.preventDefault()
+        setPotOffset(value => Math.max(0, Math.min(Math.max(0, potRows().length - potBodyRows()), value + step)))
+      }
       return
     }
     if (key.name === "i" && controller.openInspector()) {
@@ -386,13 +424,26 @@ export function PokerTable(props: {
       rows={historyRows()} offset={Math.min(historyOffset(), Math.max(0, (shown()?.history.length ?? 0) - historyRows()))} />
   )
 
+  const arenaResult = () => arena() && state().phase === "match-ended" && shown()?.matchResult
+  const rankingTitle = () => {
+    const result = shown()?.matchResult
+    const leaders = result?.rankings.filter(row => row.rank === 1) ?? []
+    const reason = result?.reason === "bust" ? "Last player standing" : "Hand limit"
+    const outcome = leaders.length > 1 ? "Tie for first" : leaders[0] ? name(leaders[0].seatId) : ""
+    const count = state().completedHands
+    return `Match result · ${reason} · ${count} ${count === 1 ? "hand" : "hands"} · ${outcome}`
+  }
+
   return <Show when={inspectorOpen()} fallback={
     <box width="100%" height="100%" paddingX={1} backgroundColor={colors.background}>
       <Show when={fits()} fallback={
         <box>
           <Show when={state().confirmLobby} fallback={
             <>
-              <text fg={colors.gold}>AceAce · Enlarge pane</text>
+              <text fg={colors.gold} wrapMode="none" truncate>{arena() ? "AceAce · Enlarge for multiplayer" : "AceAce · Enlarge pane"}</text>
+              <Show when={state().phase === "human-eliminated"}>
+                <text fg={colors.gold} wrapMode="none" truncate>Enter Watch · B End match</text>
+              </Show>
               <text fg={colors.muted}>{controller.canInspect() ? "I Inspect · " : ""}B Lobby · Esc Exit</text>
               <Show when={state().playback === "paused"}><text fg={colors.muted}>Paused · Enlarge, then P Resume</text></Show>
             </>
@@ -409,8 +460,8 @@ export function PokerTable(props: {
                 paddingX={compact() ? 0 : 1}>
                 <box flexDirection="row" gap={2}>
                   <text fg={colors.gold} attributes={TextAttributes.BOLD}>♠ AceAce</text>
-                  <Show when={wide()}>
-                    <text fg={colors.dim}>{state().viewpoint.kind === "spectator" ? "WATCH" : "HEADS-UP"}</text>
+                  <Show when={arena() || wide()}>
+                    <text fg={colors.dim}>{arena() ? `${state().seats.length} SEATS · ${compact() ? "COMPACT" : "ARENA"}` : state().viewpoint.kind === "spectator" ? "WATCH" : "HEADS-UP"}</text>
                   </Show>
                 </box>
                 <text fg={colors.muted} wrapMode="none" truncate>
@@ -418,18 +469,23 @@ export function PokerTable(props: {
                 </text>
               </box>
               <box flexGrow={1} minHeight={0} flexDirection="row" gap={1}>
-                <Show when={!viewingHistory()} fallback={history()}>
-                  <TableFelt view={view()} seats={state().seats} viewpoint={state().viewpoint} compact={compact()}
-                    motion={motion.frame()} anchors={anchors} decisions={state().decisions} delta={handDelta} />
-                  <Show when={wide()}>
-                    <box width={30} flexShrink={0}>{history()}</box>
+                <Show when={!potOpen()} fallback={<ArenaDetails title="Pot details · ↑↓ Scroll · D / Esc Close"
+                  rows={potRows()} offset={Math.min(potOffset(), Math.max(0, potRows().length - potBodyRows()))} limit={potBodyRows()} />}>
+                  <Show when={!viewingHistory()} fallback={history()}>
+                    <Show when={!arenaResult()} fallback={<ArenaDetails title={rankingTitle()}
+                      rows={arenaRankingRows(view(), state().seats, matchOpening())} />}>
+                      <TableFelt view={view()} seats={state().seats} viewpoint={state().viewpoint} compact={compact()}
+                        motion={motion.frame()} anchors={anchors} decisions={state().decisions} delta={handDelta}
+                        thinkingSeat={waiting()?.seatId} />
+                    </Show>
+                    <Show when={wide()}><box width={30} flexShrink={0}>{history()}</box></Show>
                   </Show>
                 </Show>
               </box>
               <ActionPanel state={state()} actions={options()} selected={selected()} amount={amount()} menu={menu()}
                 presets={presets()} presetKey={presetKey()} investment={investment()} result={finalResult()} waiting={waiting()}
                 onAmount={value => { setAmount(value); setNotice(null) }} notice={notice()} status={status()} latest={latest()}
-                compact={dimensions().width < 75} viewingHistory={viewingHistory()} animationLabel={animationLabel[props.speed]} />
+                compact={dimensions().width < 75} viewingHistory={viewingHistory()} potOpen={potOpen()} animationLabel={animationLabel[props.speed]} />
             </>
           )}
         </Show>
@@ -437,6 +493,7 @@ export function PokerTable(props: {
     </box>
   }>
     <Inspector source={controller} editor={controller} seats={state().seats}
-      status={state().endReason ? "Match ended" : "Paused"} onClose={() => setInspectorOpen(false)} />
+      activeSeat={arena() ? hand()?.actingSeat ?? undefined : undefined} outSeats={shown()?.players.filter(player => player.status === "eliminated").map(player => player.seatId)}
+      status={state().endReason ? "Match ended" : "Paused"} onClose={() => queueMicrotask(() => setInspectorOpen(false))} />
   </Show>
 }

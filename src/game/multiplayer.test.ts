@@ -409,6 +409,33 @@ test("120 six-seat hands retain one bounded history and cumulative statistics ou
   for (const row of Object.values(memory.opponentStatsBySeat ?? {})) {
     expect(row).toMatchObject({ handsPlayed: 120, pfr: { count: 20, opportunities: 120 }, foldToRaise: { count: 100, opportunities: 100 } })
   }
-  expect(JSON.stringify(history.memoryFor("six", { ...defaultMemory, maxHistoryChars: 128 })).length).toBeLessThanOrEqual(128)
+  const limited = history.memoryFor("six", { ...defaultMemory, maxHistoryChars: 128 })!
+  expect(limited.omittedOpponentStats).toBe(5)
+  expect(JSON.stringify(limited).length).toBeLessThanOrEqual(128)
   expect(history.memoryFor("six", { ...defaultMemory, enabled: false })).toBeUndefined()
+})
+
+test("a paused live Inspector keeps eliminated AI attempts and versions readable but blocks new strategies", async () => {
+  const engine = engineWith([7, 150, 150], {
+    deck: deckWith(["As", "Ks", "Qs", "Ad", "Kd", "Qd", "6d", "2c", "3h", "4s", "7d", "8c", "9d", "Jc"]),
+  })
+  const seats = ids.slice(0, 3).map((id, index) => seat({
+    modelInfo: { provider: "openai-compatible", model: id, strategyPrompt: `Original ${id}` },
+    async decide(observation) { return id === "three" && observation.street === "flop" ? fold : passive(observation) },
+  }, index))
+  const controller = new GameController({ seats, createEngine: () => engine, handDelayMs: 3000, actionDelayMs: 0 })
+  const unsubscribe = acknowledge(controller)
+  try {
+    controller.startMatch()
+    await until(controller, state => state.phase === "between-hands")
+    expect(controller.openInspector()).toBe(true)
+    expect(controller.getState().table?.players[0].status).toBe("eliminated")
+    expect(controller.inspectionHistory("one")).toHaveLength(1)
+    expect(controller.inspectStrategies("one").map(version => version.prompt)).toEqual(["Original one"])
+    expect(controller.updateStrategy("one", "Invalid edit")).toBeUndefined()
+    expect(controller.updateStrategy("two", "Valid while paused")?.version).toBe(2)
+  } finally {
+    unsubscribe()
+    controller.exit()
+  }
 })

@@ -25,6 +25,7 @@ export function ActionPanel(props: {
   latest: string
   compact: boolean
   viewingHistory: boolean
+  potOpen?: boolean
   animationLabel: string
 }) {
   const wager = () => props.actions.find(option => "minTo" in option)
@@ -42,7 +43,7 @@ export function ActionPanel(props: {
     return info?.mode && info.mode !== "off" ? "Saving record…" : ""
   }
   const help = () => {
-    if (props.state.phase === "match-ended") return "Enter Lobby"
+    if (props.state.phase === "match-ended") return props.state.seats.length > 2 ? "Enter Lobby · D Last pots" : "Enter Lobby"
     if (props.state.batch) return "Enter / Space Skip"
     if (props.state.playback === "manual" && props.state.phase === "between-hands") return "Enter Next hand"
     return ""
@@ -55,6 +56,15 @@ export function ActionPanel(props: {
   }).join(" · ")
   const investment = () => props.investment
     ? `Add ${chips(props.investment.add)} · Total ${chips(props.investment.to)}` : ""
+  const footer = () => {
+    const inspecting = props.state.viewpoint.kind === "spectator" ? "I Inspect · " : ""
+    if (props.result) return `${inspecting}Enter Lobby · ${recording()}`
+    const log = props.viewingHistory ? "" : "H Log · "
+    if (props.state.seats.length > 2 && props.compact) return `${inspecting}D Pots · ${log}M ${props.animationLabel} · B Lobby`
+    const pots = props.state.seats.length > 2 ? "D Pots · " : ""
+    const exit = props.menu === "actions" && !props.viewingHistory ? " · Esc Exit" : ""
+    return `${inspecting}${recording()} · ${pots}${log}M ${props.animationLabel} · B Lobby${exit}`
+  }
   const presetRow = (presets: readonly WagerPreset[]) => (
     <box flexDirection="row" height={1} gap={1}>
       <For each={presets}>
@@ -72,6 +82,15 @@ export function ActionPanel(props: {
         <Match when={props.state.confirmLobby}>
           <text fg={colors.gold} attributes={TextAttributes.BOLD}>Leave match?</text>
           <text fg={colors.muted}>Enter Confirm · Esc Cancel</text>
+        </Match>
+        <Match when={props.state.phase === "human-eliminated"}>
+          <text fg={colors.gold} attributes={TextAttributes.BOLD}>You are out</text>
+          <text fg={colors.ink}>Enter Continue watching</text>
+          <text fg={colors.muted}>B End match · Esc Exit</text>
+        </Match>
+        <Match when={props.potOpen}>
+          <text fg={colors.gold}>D / Esc Close pots · ↑↓ Scroll</text>
+          <text fg={colors.muted}>B Lobby</text>
         </Match>
         <Match when={props.viewingHistory}>
           <text fg={colors.gold} attributes={TextAttributes.BOLD}>History · H / Esc Close</text>
@@ -160,10 +179,9 @@ export function ActionPanel(props: {
           </text>
         </Match>
       </Switch>
-      <Show when={!props.state.confirmLobby && props.menu !== "custom" && props.menu !== "all-in"}>
+      <Show when={!props.state.confirmLobby && !props.potOpen && props.state.phase !== "human-eliminated" && props.menu !== "custom" && props.menu !== "all-in"}>
         <text height={1} fg={colors.muted} wrapMode="none" truncate>
-          {`${props.state.viewpoint.kind === "spectator" ? "I Inspect · " : ""}${props.result ? `Enter Lobby · ${recording()}`
-            : `${recording()} · ${props.viewingHistory ? "" : "H Log · "}M ${props.animationLabel} · B Lobby${props.menu === "actions" && !props.viewingHistory ? " · Esc Exit" : ""}`}`}
+          {footer()}
         </text>
       </Show>
     </box>

@@ -110,6 +110,7 @@ export interface MatchSnapshot {
 }
 
 type ChipMovement = ChipAmount & {
+  readonly status?: SeatStatus
   readonly stack: number
   readonly streetContribution: number
   readonly pot: number
@@ -118,7 +119,7 @@ type ChipMovement = ChipAmount & {
 export type GameEvent = { readonly handId: number } & (
   | { readonly type: "hand-started"; readonly dealerSeat: SeatId }
   | ({ readonly type: "blind-posted"; readonly blind: "small" | "big" } & ChipMovement)
-  | { readonly type: "hole-cards-dealt"; readonly hands: readonly SeatCards[] }
+  | { readonly type: "hole-cards-dealt"; readonly hands: readonly SeatCards[]; readonly dealOrder?: readonly SeatId[] }
   | { readonly type: "hole-cards-revealed"; readonly hands: readonly SeatCards[] }
   | { readonly type: "acting-seat-changed"; readonly seatId: SeatId; readonly actionVersion: number }
   | ({ readonly type: "action-taken"; readonly action: Action; readonly actionVersion: number } & ChipMovement)
@@ -290,7 +291,9 @@ export class HoldemEngine {
     for (let card = 0; card < 2; card++) {
       for (const seat of dealOrder) this.#players[seat].holeCards.push(hand.deck[hand.nextCard++])
     }
-    events.push({ type: "hole-cards-dealt", handId: hand.id, hands: this.#seatCards(participants) })
+    events.push({ type: "hole-cards-dealt", handId: hand.id, hands: this.#seatCards(participants),
+      ...(this.#players.length > 2 ? { dealOrder: dealOrder.map(seat => this.#players[seat].seatId) } : {}),
+    })
     this.#advance(hand, bigBlind, events)
     return this.#accepted(events)
   }
@@ -497,8 +500,8 @@ export class HoldemEngine {
     return this.#movement(player, amount)
   }
 
-  #movement({ seatId, stack, streetContribution }: PlayerState, amount: number): ChipMovement {
-    return { seatId, stack, streetContribution, amount, pot: this.#pot() }
+  #movement({ seatId, stack, streetContribution, status }: PlayerState, amount: number): ChipMovement {
+    return { seatId, stack, streetContribution, amount, pot: this.#pot(), ...(this.#players.length > 2 ? { status } : {}) }
   }
 
   #pot(): number {

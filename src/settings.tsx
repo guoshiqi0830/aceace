@@ -7,6 +7,7 @@ import type { RecordingMode } from "./game/recording-types"
 import { applyForm, formFields, modelForm, playerForm, type FormField, type SettingsForm } from "./settings-forms"
 import { SettingsModel } from "./settings-model"
 import { animationLabel, nextAnimationSpeed } from "./table-animation"
+import { accentChoices, accents, avatarChoices, parseIdentity } from "./player-identity"
 import { colors } from "./table-theme"
 
 const tabs = ["General", "Models", "Players", "Configuration"] as const
@@ -128,10 +129,17 @@ export function Settings(props: {
         applyKey: "f", applyLabel: "Enable Full", apply: () => { apply("full") },
       })
       else apply(next)
+    } else if (row() >= 6) {
+      const key = row() === 6 ? "avatarId" : "accentColor"
+      const choices = key === "avatarId" ? avatarChoices : accentChoices
+      const index = choices.findIndex(choice => choice.value === (current.human[key] ?? ""))
+      const value = choices[(index + choices.length + step) % choices.length].value || undefined
+      const { avatarId, accentColor, name } = current.human
+      setDraft({ ...current, human: { name, ...parseIdentity({ avatarId, accentColor, [key]: value }) } })
     } else beginField({
       name: "Human name", value: current.human.name,
       accept: value => {
-        const validated = validateConfig({ ...draft(), human: { name: value } })
+        const validated = validateConfig({ ...draft(), human: { ...draft().human, name: value } })
         if (validated.issues.length) throw new Error(validated.issues[0])
         setDraft(validated.data)
       },
@@ -246,7 +254,7 @@ export function Settings(props: {
     const section = tab()
     if (key.name === "up" || key.name === "down") {
       key.preventDefault()
-      const size = entry ? fields().length + 1 : section === "General" ? 6 : section === "Models" ? models().length + 1
+      const size = entry ? fields().length + 1 : section === "General" ? globalRows().length : section === "Models" ? models().length + 1
         : section === "Players" ? players().length + 1 : 2
       setRow((row() + size + (key.name === "up" ? -1 : 1)) % size)
       return
@@ -304,6 +312,9 @@ export function Settings(props: {
     { name: "Animation speed", value: animationLabel[draft().game.effects.speed] },
     { name: "Human name", value: draft().human.name },
     { name: "Recording", value: { off: "Off", public: "Public", full: "Full" }[draft().game.recording ?? "public"] },
+    { name: "Human avatar", value: avatarChoices.find(choice => choice.value === (draft().human.avatarId ?? ""))?.label },
+    { name: "Human accent", value: accentChoices.find(choice => choice.value === (draft().human.accentColor ?? ""))?.label,
+      color: draft().human.accentColor && accents[draft().human.accentColor!].hex },
   ]
   const credential = (entry: ModelConnection | undefined) => {
     credentialRevision()
@@ -418,12 +429,12 @@ export function Settings(props: {
                   </Show>
                 }>
                   <For each={visibleGeneral()}>{item =>
-                    <SettingsRow active={row() === item.index} label={item.name} value={item.value} wide={!tight()} />
+                    <SettingsRow active={row() === item.index} label={item.name} value={item.value} color={item.color} wide={!tight()} />
                   }</For>
                 </Show>
               }>
                 <For each={shownFields()}>{item =>
-                  <SettingsRow active={row() === item.index} label={item.label} value={item.value} wide={!tight()} />
+                  <SettingsRow active={row() === item.index} label={item.label} value={item.value} color={item.label === "Accent color" ? accents[form()?.values.accentColor as keyof typeof accents]?.hex : undefined} wide={!tight()} />
                 }</For>
               </Show>
             }>
@@ -471,10 +482,10 @@ export function Settings(props: {
   </Show>
 }
 
-function SettingsRow(props: { active: boolean; label: string; value?: string; wide?: boolean }) {
+function SettingsRow(props: { active: boolean; label: string; value?: string; color?: string; wide?: boolean }) {
   return <box flexDirection="row" height={1} gap={1} backgroundColor={props.active ? colors.empty : undefined}>
     <text width={props.value ? (props.wide ? 27 : 17) : undefined} flexShrink={0}
       fg={props.active ? colors.gold : colors.ink} wrapMode="none" truncate>{`${props.active ? "›" : " "} ${props.label}`}</text>
-    <Show when={props.value}><text fg={colors.muted} flexShrink={1} wrapMode="none" truncate>{props.value}</text></Show>
+    <Show when={props.value}><text fg={props.color ?? colors.muted} flexShrink={1} wrapMode="none" truncate>{props.value}</text></Show>
   </box>
 }

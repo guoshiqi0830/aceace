@@ -1,6 +1,7 @@
 import { localProfile, nextConfigId, updateModel, updatePlayer, type GameConfig, type ModelConnection, type PlayerProfile } from "./config"
 import { DEFAULT_TIMEOUT_MS } from "./game/agent"
 import { defaultMemory, parseMemorySettings } from "./game/memory-settings"
+import { accentChoices, avatarChoices, parseIdentity } from "./player-identity"
 import { normalizeModelBaseUrl, object } from "./game/model-config"
 
 export type SettingsForm = {
@@ -58,7 +59,7 @@ export function playerForm(config: GameConfig, player?: PlayerProfile, copy = fa
     values: {
       id: originalId ?? nextConfigId(player ? `${player.id}-copy` : "new-player", [localProfile.id, ...config.players.map(row => row.id)]),
       name: player ? player.name + (copy ? " (copy)" : "") : "",
-      modelId: player?.modelId ?? "",
+      modelId: player?.modelId ?? "", avatarId: player?.avatarId ?? "", accentColor: player?.accentColor ?? "",
       strategyPrompt: player?.strategyPrompt ?? "",
       memoryEnabled: memory.enabled ? "on" : "off",
       recentHands: String(memory.recentHands),
@@ -76,6 +77,8 @@ const onOff = [{ value: "on", label: "On" }, { value: "off", label: "Off" }]
 export function formFields(form: SettingsForm, config: GameConfig): readonly FormField[] {
   if (form.kind === "player") return [
     ...identity,
+    { key: "avatarId", label: "Avatar", choices: avatarChoices },
+    { key: "accentColor", label: "Accent color", choices: accentChoices },
     { key: "modelId", label: "Model", choices: [
       { value: "", label: "Local Bot" }, ...config.models.map(model => ({ value: model.id, label: `${model.name} (${model.id})` })),
     ] },
@@ -129,6 +132,7 @@ export function applyForm(config: GameConfig, form: SettingsForm): GameConfig {
     return updatePlayer(config, form.originalId, {
       id: values.id.trim(), name: values.name, modelId: values.modelId || null,
       strategyPrompt: values.modelId ? values.strategyPrompt : undefined,
+      ...parseIdentity({ avatarId: values.avatarId || undefined, accentColor: values.accentColor || undefined }),
       ...(memory && JSON.stringify(memory) !== JSON.stringify(defaultMemory) ? { memory } : {}),
       ...(values.modelId && values.decisionRationale === "on" ? { decisionRationale: true } : {}),
     })

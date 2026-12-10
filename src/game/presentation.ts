@@ -1,5 +1,5 @@
 import type { PresentationBatch, BatchIdentity, DecisionRecord } from "./controller"
-import type { PublicAction, TableView, TablePlayer, VisibleGameEvent } from "./views"
+import { potView, type PublicAction, type TableView, type TablePlayer, type VisibleGameEvent } from "./views"
 
 export function decisionForAction(entry: PublicAction, decisions: readonly DecisionRecord[]): DecisionRecord | undefined {
   return decisions.find(record => record.action !== null && record.handId === entry.handId
@@ -17,10 +17,14 @@ export function applyVisibleEvent(view: TableView, event: VisibleGameEvent): Tab
   if (event.type === "hand-started") {
     return {
       ...view, history: [], winner: null,
-      players: view.players.map((player) => ({ ...player, cards: [], contribution: 0, streetContribution: 0 })),
+      players: view.players.map((player) => ({
+        ...player, cards: [], contribution: 0, streetContribution: 0,
+        ...(event.positions ? { status: event.positions.participatingSeats.includes(player.seatId) ? "active" : "eliminated" } : {}),
+      })),
       hand: {
         id: event.handId, dealerSeat: event.dealerSeat, street: "preflop", board: [], pot: 0,
         actingSeat: null, actionVersion: 0, legalActions: [], result: null,
+        ...(event.positions ? { positions: event.positions, layers: { matched: [], unmatched: [] } } : {}),
       },
     }
   }
@@ -34,11 +38,14 @@ export function applyVisibleEvent(view: TableView, event: VisibleGameEvent): Tab
     case "action-taken": {
       const updatePlayer = (player: TablePlayer) => player.seatId !== event.seatId ? player : {
         ...player, stack: event.stack, streetContribution: event.streetContribution,
+        ...(event.status ? { status: event.status } : {}),
         contribution: player.contribution + (event.type === "uncalled-returned" ? -event.amount : event.amount),
       }
+      const players = view.players.map(updatePlayer)
+      const { ifCall: _ifCall, ...previous } = hand
       return {
-        ...view, players: view.players.map(updatePlayer),
-        hand: { ...hand, pot: event.pot, actingSeat: null, legalActions: [] },
+        ...view, players,
+        hand: { ...previous, pot: event.pot, actingSeat: null, legalActions: [], ...(hand.layers ? { layers: potView(players) } : {}) },
         history: event.type === "action-taken" ? [...view.history, event] : view.history,
       }
     }
@@ -56,17 +63,22 @@ export function applyVisibleEvent(view: TableView, event: VisibleGameEvent): Tab
         players: view.players.map((player) => ({ ...player, streetContribution: 0 })),
       }
     case "acting-seat-changed":
-      return { ...view, hand: { ...hand, actionVersion: event.actionVersion, actingSeat: event.seatId, legalActions: [] } }
+      return { ...view, hand: { ...hand, actionVersion: event.actionVersion, actingSeat: event.seatId,
+        legalActions: event.legalActions ?? [], ...(event.ifCall ? { ifCall: event.ifCall } : {}),
+      } }
     case "hand-settled":
       return {
-        ...view, hand: { ...hand, result: event.result, pot: 0, actingSeat: null, legalActions: [] },
+        ...view, hand: { ...hand, result: event.result, pot: 0, actingSeat: null, legalActions: [],
+          ...(hand.layers ? { layers: { matched: [], unmatched: [] } } : {}),
+        },
         players: view.players.map((player) => ({
           ...player, stack: event.stacks.find(({ seatId }) => seatId === player.seatId)?.stack ?? player.stack,
           contribution: 0, streetContribution: 0,
+          ...(event.result.players ? { status: event.result.players.find(row => row.seatId === player.seatId)?.status ?? player.status } : {}),
         })),
       }
     case "match-ended":
-      return { ...view, winner: event.winner }
+      return { ...view, winner: event.winner, ...(event.result ? { matchResult: event.result } : {}) }
   }
 }
 

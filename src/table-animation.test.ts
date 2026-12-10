@@ -142,12 +142,12 @@ test("refund rolls chips without celebration and awards classify settled net chi
       expect(view).toEqual(snapshot)
     }
     if (event.type === "hand-settled") {
-      expect(effect).toMatchObject({ kind: "award", win: { seatId: "one", net: 10, level: "Small Win" } })
+      expect(effect).toMatchObject({ kind: "award", wins: [{ seatId: "one", net: 10, level: "Small Win" }] })
       const split = { ...event, result: { ...event.result, winners: ["one", "two"] },
         stacks: [{ seatId: "one", stack: 1600 }, { seatId: "two", stack: 400 }] }
-      expect(animationFor(split, view, "normal", defaultEffects, opening)?.effect).toMatchObject({ kind: "award", win: undefined })
+      expect(animationFor(split, view, "normal", defaultEffects, opening)?.effect).toMatchObject({ kind: "award", wins: [] })
       const noGain = { ...event, stacks: [{ seatId: "one", stack: 1000 }, { seatId: "two", stack: 1000 }] }
-      expect(animationFor(noGain, view, "normal", defaultEffects, opening)?.effect).toMatchObject({ kind: "award", win: undefined })
+      expect(animationFor(noGain, view, "normal", defaultEffects, opening)?.effect).toMatchObject({ kind: "award", wins: [] })
     }
     view = applyVisibleEvent(view, event)
   }
@@ -173,7 +173,7 @@ test("only committed events trigger effects and shove feedback retains each acti
       expect(actionFeedback({ effect: effect!, progress: 0.5 }, event.seatId)?.action).toEqual(event.action)
       expect(animationFor(event, view, "normal", { ...effects, actionFeedback: false }, opening)).toBeUndefined()
     }
-    if (event.type === "hand-settled") expect(effect).toMatchObject({ kind: "award", motion: false, win: { level: "Huge Win" } })
+    if (event.type === "hand-settled") expect(effect).toMatchObject({ kind: "award", motion: false, wins: [{ level: "Huge Win" }] })
     view = applyVisibleEvent(view, event)
   }
   expect(view).toEqual(projectTable(call.snapshot, viewpoint, view.history))

@@ -5,6 +5,7 @@ import { MatchRecorder, type RecordingOptions } from "./match-recorder"
 import { CodexAgent } from "./codex-agent"
 import type { RecordingStatus } from "./recording-types"
 import { RecordRedactor, type DecisionTraceSink, type RecordedReply, type StrategyVersion } from "./trace"
+import type { PlayerIdentity } from "../player-identity"
 import type { MemorySettings } from "./memory-settings"
 import { observePlayer, projectEvents, projectTable, type PlayerObservation, type TableView, type Viewpoint, type VisibleGameEvent } from "./views"
 
@@ -27,7 +28,7 @@ export interface PresentationBatch extends BatchIdentity {
   readonly events: readonly VisibleGameEvent[]
 }
 
-export interface SeatLabel {
+export interface SeatLabel extends PlayerIdentity {
   readonly seatId: SeatId
   readonly name: string
   readonly type: "human" | "agent"
@@ -35,7 +36,7 @@ export interface SeatLabel {
   readonly memoryEnabled?: boolean
 }
 
-export type SeatController = Pick<SeatLabel, "seatId" | "name"> & (
+export type SeatController = Pick<SeatLabel, "seatId" | "name" | "avatarId" | "accentColor"> & (
   | { readonly type: "human" }
   | { readonly type: "agent"; readonly agent: PlayerAgent; readonly timeoutMs: number; readonly modelId?: string; readonly memory?: MemorySettings }
 )
@@ -174,6 +175,7 @@ export class GameController {
       matchId: 0, phase: "ready", table: null, batch: null,
       viewpoint: this.#initialViewpoint,
       seats: this.#seats.map(seat => ({ seatId: seat.seatId, name: seat.name, type: seat.type,
+        avatarId: seat.avatarId, accentColor: seat.accentColor,
         ...(seat.type === "agent" ? { modelId: seat.modelId, memoryEnabled: seat.memory?.enabled } : {}),
       })),
       playback: humans.length ? "manual" : "playing", thinking: false, confirmLobby: false,
@@ -216,6 +218,7 @@ export class GameController {
   canEditStrategy(seatId: SeatId): boolean {
     return this.canInspect() && this.#state.playback === "paused" && !this.#state.endReason
       && this.#pending === null && this.#history?.strategy(seatId) !== undefined
+      && this.#state.table?.players.some(player => player.seatId === seatId && player.status !== "eliminated") === true
   }
 
   updateStrategy(seatId: SeatId, prompt: string): StrategyVersion | undefined {
@@ -271,6 +274,7 @@ export class GameController {
     this.#state = {
       ...this.#state, matchId: ++lastMatchId, completedHands: 0, endReason: null, result: null, decisions: [], recording: undefined,
       viewpoint: this.#initialViewpoint, maxHands: engine.maxHands,
+      seats: initial.players.map(player => this.#state.seats.find(seat => seat.seatId === player.seatId)!),
       playback: this.#initialViewpoint.kind === "player" ? "manual" : this.#viewportAvailable ? "playing" : "paused",
     }
     this.#redactor = redactor
@@ -497,7 +501,7 @@ export class GameController {
     evidence?: { candidate: Action | null; response?: RecordedReply; providerIssue?: ProviderIssue }): boolean {
     if (!transition.ok) return false
     const { matchId, viewpoint } = this.#state
-    const events = projectEvents(transition.events, viewpoint, before.hand?.street ?? "preflop", this.#seats.length > 2)
+    const events = projectEvents(transition.events, viewpoint, before.hand?.street ?? "preflop", transition.snapshot)
     const sameHand = transition.snapshot.hand?.id === before.hand?.id
     const history = sameHand ? [...before.history] : []
     const decisions = sameHand ? [...this.#state.decisions] : []

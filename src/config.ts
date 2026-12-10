@@ -6,10 +6,12 @@ import { parseMemorySettings, type MemorySettings } from "./game/memory-settings
 import { recordingMode, type RecordingMode } from "./game/recording-types"
 import { object, parseModel, parseModelCatalog, parseModels, safeText, validId, type ModelConfig } from "./game/model-config"
 
+import { parseIdentity, type PlayerIdentity } from "./player-identity"
+
 export type ModelConnection = Omit<Extract<ModelConfig, { provider: "codex" }>, "strategyPrompt">
   | Omit<Extract<ModelConfig, { provider: "openai-compatible" }>, "strategyPrompt">
 
-export interface PlayerProfile {
+export interface PlayerProfile extends PlayerIdentity {
   readonly id: string
   readonly name: string
   readonly modelId: string | null
@@ -23,7 +25,7 @@ export interface GameConfig {
   readonly game: { readonly effects: EffectsConfig; readonly recording?: RecordingMode }
   readonly models: readonly ModelConnection[]
   readonly players: readonly PlayerProfile[]
-  readonly human: { readonly name: string }
+  readonly human: { readonly name: string } & PlayerIdentity
 }
 
 export const localProfile: PlayerProfile = { id: "local-bot", name: "Local Bot", modelId: null }
@@ -111,8 +113,9 @@ function parsePlayers(entries: unknown, models: readonly ModelConnection[], issu
     } else {
       try {
         const memory = parseMemorySettings(entry.memory)
+        const identity = parseIdentity(entry)
         ids.add(entry.id)
-        players.push({ id: entry.id, name: entry.name.trim(), modelId: entry.modelId, strategyPrompt: entry.strategyPrompt || undefined,
+        players.push({ ...identity, id: entry.id, name: entry.name.trim(), modelId: entry.modelId, strategyPrompt: entry.strategyPrompt || undefined,
           ...(memory ? { memory } : {}), ...(entry.decisionRationale ? { decisionRationale: true } : {}),
         })
       } catch (error) {
@@ -143,12 +146,15 @@ export function validateConfig(value: unknown): { data: GameConfig; issues: stri
     if (recordingMode(mode)) recording = mode
     else if (mode !== undefined) issues.push("Invalid recording mode")
   }
-  let name = defaultConfig.human.name
+  let human = defaultConfig.human
   if (value.human !== undefined) {
-    if (object(value.human) && safeText(value.human.name)) name = value.human.name.trim()
-    else issues.push("Invalid human player name")
+    if (object(value.human) && safeText(value.human.name)) {
+      human = { name: value.human.name.trim() }
+      try { human = { ...human, ...parseIdentity(value.human) } }
+      catch (error) { issues.push(error instanceof Error ? error.message : "Invalid human identity") }
+    } else issues.push("Invalid human player name")
   }
-  return { data: { version: 1, game: { effects, ...(recording ? { recording } : {}) }, models, players, human: { name } }, issues }
+  return { data: { version: 1, game: { effects, ...(recording ? { recording } : {}) }, models, players, human }, issues }
 }
 
 function readUnified(file: FileRead): Pick<LoadedConfig, "status" | "data" | "issues"> {

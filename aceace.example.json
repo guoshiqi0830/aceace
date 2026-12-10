@@ -51,6 +51,8 @@
     {
       "id": "shark",
       "name": "The Shark",
+      "avatarId": "diamond",
+      "accentColor": "jade",
       "modelId": "deepseek",
       "strategyPrompt": "Prefer aggressive value bets.\nAdjust to the opponent's public actions.",
       "memory": { "enabled": true, "recentHands": 5, "maxHistoryChars": 8000, "opponentStats": true }
@@ -58,6 +60,8 @@
     {
       "id": "rock",
       "name": "The Rock",
+      "avatarId": "scout",
+      "accentColor": "blue",
       "modelId": "deepseek",
       "strategyPrompt": "Prefer lower variance and bet for clear value.",
       "memory": { "enabled": false },
@@ -70,6 +74,8 @@
     }
   ],
   "human": {
-    "name": "You"
+    "name": "You",
+    "avatarId": "heart",
+    "accentColor": "rose"
   }
 }

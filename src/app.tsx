@@ -1,10 +1,11 @@
 import { Show, createSignal } from "solid-js"
-import { loadConfig, localProfile, type LoadedConfig } from "./config"
+import { loadConfig, type LoadedConfig } from "./config"
 import { type EffectsConfig } from "./effects-config"
 import { GameController } from "./game/controller"
 import { CredentialStore } from "./game/credentials"
 import { captureMatchSetup, createMatchSeats, recordingSeats, type MatchSelection } from "./game/match-setup"
 import { HoldemEngine } from "./holdem/engine"
+import { availableProfile, initialSeats } from "./lobby-seats"
 import { Lobby, type LobbyDraft } from "./lobby"
 import { MatchLibrary } from "./match-library"
 import { Settings } from "./settings"
@@ -18,7 +19,7 @@ export function App(props: { initialConfig: LoadedConfig; onMatch?: (controller:
   const [settings, setSettings] = createSignal(false)
   const [history, setHistory] = createSignal(false)
   const [lobby, setLobby] = createSignal<LobbyDraft>({
-    menu: "human", first: localProfile.id, second: localProfile.id, humanLimit: "", spectatorLimit: "20",
+    menu: "human", human: initialSeats(""), spectator: initialSeats("20"),
   })
   const [speed, setSpeed] = createSignal<AnimationSpeed>(loaded().data.game.effects.speed)
   const cycleSpeed = () => setSpeed(nextAnimationSpeed)
@@ -27,8 +28,10 @@ export function App(props: { initialConfig: LoadedConfig; onMatch?: (controller:
     credentials.retainConnections(next.data.models)
     setLoaded(next)
     setSpeed(next.data.game.effects.speed)
-    const available = (id: string) => next.data.players.some(player => player.id === id) ? id : localProfile.id
-    setLobby(state => ({ ...state, first: available(state.first), second: available(state.second) }))
+    const available = (id: string) => availableProfile(next.data, id).id
+    setLobby(state => ({ ...state, human: { ...state.human, profiles: state.human.profiles.map(available) },
+      spectator: { ...state.spectator, profiles: state.spectator.profiles.map(available) },
+    }))
   }
 
   function start(selection: MatchSelection): string | undefined {
@@ -56,7 +59,7 @@ export function App(props: { initialConfig: LoadedConfig; onMatch?: (controller:
     <Show when={playing()} keyed fallback={
       <Show when={settings()} fallback={
         <Show when={history()} fallback={
-          <Lobby config={loaded()} draft={lobby()} update={patch => setLobby(state => ({ ...state, ...patch }))}
+          <Lobby config={loaded()} credentials={credentials} draft={lobby()} update={patch => setLobby(state => ({ ...state, ...patch }))}
             start={start} openSettings={() => setSettings(true)} openHistory={() => setHistory(true)} speed={speed()} cycleSpeed={cycleSpeed} />
         }>
           <MatchLibrary speed={speed()} effects={loaded().data.game.effects} cycleSpeed={cycleSpeed} onBack={() => setHistory(false)} />

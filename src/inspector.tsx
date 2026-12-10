@@ -1,3 +1,4 @@
+import { avatarGlyph } from "./player-identity"
 import { TextAttributes, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch, type JSX } from "solid-js"
@@ -125,6 +126,9 @@ function Context(props: { decision: DecisionAttempt; raw: boolean }) {
               <Content text={view().history.map(action => `${title(action.street)} · ${action.seatId} · ${visibleActionLabel(action)}`).join("\n") || "No actions yet."} />
             </Section>
             <Section label="Memory">
+              <Show when={input().memory?.omittedOpponentStats}>
+                {count => <Content text={`Opponent statistics omitted for ${count()} seats to fit the history budget.`} muted />}
+              </Show>
               <Content text={input().memory ? JSON.stringify(input().memory, null, 2) : "No memory was included."} />
             </Section>
             <Section label={`Strategy · v${entry().request.promptVersion}`}><Content text={input().strategy ?? "Default strategy"} /></Section>
@@ -142,14 +146,17 @@ type StrategyEditing = Pick<GameController, "canEditStrategy" | "updateStrategy"
 
 export function Inspector(props: {
   source: InspectorSource; editor?: StrategyEditing; seats: readonly SeatLabel[]; onClose: () => void
-  status: string; requestId?: number; replayPosition?: string; publicRecord?: boolean
+  status: string; activeSeat?: string; outSeats?: readonly string[]; requestId?: number; replayPosition?: string; publicRecord?: boolean
 }) {
   const renderer = useRenderer()
   const dimensions = useTerminalDimensions()
+  const agents = () => props.seats.filter(seat => seat.type === "agent")
   const attempts = props.source.inspectionHistory()
+  const focusedSeat = agents().find(item => item.seatId === props.activeSeat)?.seatId
+  const scopedAttempts = focusedSeat ? attempts.filter(item => item.seatId === focusedSeat) : attempts
   const latest = attempts.find(item => item.requestId === props.requestId)
-    ?? attempts.findLast(item => item.status !== "cancelled" && item.status !== "pending") ?? attempts.at(-1)
-  const [seatId, setSeat] = createSignal(latest?.seatId ?? props.seats[0].seatId)
+    ?? scopedAttempts.findLast(item => item.status !== "cancelled" && item.status !== "pending") ?? scopedAttempts.at(-1)
+  const [seatId, setSeat] = createSignal(latest?.seatId ?? focusedSeat ?? agents()[0]?.seatId ?? props.seats[0].seatId)
   const seat = () => props.seats.find(item => item.seatId === seatId())!
   const [selection, select] = createSignal(latest?.requestId)
   const [tab, setTab] = createSignal<Tab>("Analysis")
@@ -185,7 +192,9 @@ export function Inspector(props: {
   })
 
   function swapSeat(step: number) {
-    const next = props.seats[(props.seats.findIndex(item => item.seatId === seatId()) + step + props.seats.length) % props.seats.length]
+    const seats = agents()
+    if (!seats.length) return
+    const next = seats[(seats.findIndex(item => item.seatId === seatId()) + step + seats.length) % seats.length]
     const rows = attempts.filter(item => item.seatId === next.seatId)
     const last = rows.findLast(item => item.status !== "cancelled" && item.status !== "pending") ?? rows.at(-1)
     setSeat(next.seatId)
@@ -274,7 +283,7 @@ export function Inspector(props: {
     <box flexGrow={1} minHeight={0} paddingX={1} border borderStyle="rounded" borderColor={colors.border} backgroundColor={colors.panel}>
       <box flexDirection="row" justifyContent="space-between" gap={1} height={1} flexShrink={0}>
         <text fg={colors.gold} attributes={TextAttributes.BOLD} flexShrink={0}>♠ AI Inspector</text>
-        <text fg={colors.muted} flexShrink={1} minWidth={0} wrapMode="none" truncate>{`${terminalText(seat().name)} · ${props.status}`}</text>
+        <text fg={colors.muted} flexShrink={1} minWidth={0} wrapMode="none" truncate>{`${seat().avatarId ? avatarGlyph(seat().avatarId!) + " " : ""}${terminalText(seat().name)} [${seatId()}]${props.outSeats?.includes(seatId()) ? " · OUT" : ""} · ${props.status}`}</text>
       </box>
       <text height={1} flexShrink={0} fg={colors.muted} wrapMode="none" truncate>
         {props.replayPosition ?? (tight() ? "Observer view · Private AI data" : "Observer view · Private decisions and hole cards visible to you")}

@@ -6,6 +6,7 @@ import type { SeatController } from "./controller"
 import { defaultMemory } from "./memory-settings"
 import { createModelAgent } from "./model-agent"
 import { httpRequestParameters } from "./model-config"
+import { playerIdentity, type PlayerIdentity } from "../player-identity"
 import type { RecordedSeat } from "./recording-types"
 
 export type MatchSelection = {
@@ -18,7 +19,7 @@ export type MatchSelection = {
 
 const seatIds = ["one", "two", "three", "four", "five", "six"] as const
 
-type SeatSetup = { type: "human"; name: string } | { type: "agent"; profile: PlayerProfile; model?: ModelConnection }
+type SeatSetup = ({ type: "human"; name: string } & PlayerIdentity) | { type: "agent"; profile: PlayerProfile; model?: ModelConnection }
 
 export function captureMatchSetup(config: GameConfig, selection: MatchSelection) {
   function agent(id: string): SeatSetup {
@@ -34,7 +35,7 @@ export function captureMatchSetup(config: GameConfig, selection: MatchSelection)
     : human ? [selection.secondPlayer] : [selection.firstPlayer, selection.secondPlayer]
   const count = ids.length + Number(human)
   if (count < 2 || count > seatIds.length) throw new Error("Choose two to six seats")
-  const seats: SeatSetup[] = human ? [{ type: "human", name: config.human.name }, ...ids.map(agent)] : ids.map(agent)
+  const seats: SeatSetup[] = human ? [{ type: "human", ...config.human }, ...ids.map(agent)] : ids.map(agent)
   return structuredClone({ seats, effects: config.game.effects, maxHands: selection.maxHands, mode: selection.mode })
 }
 
@@ -56,12 +57,13 @@ export function recordingSeats(setup: ReturnType<typeof captureMatchSetup>, seat
 
 export function createMatchSeats(setup: ReturnType<typeof captureMatchSetup>, credentials = new CredentialStore()): SeatController[] {
   function seat(entry: SeatSetup, seatId: string): SeatController {
-    if (entry.type === "human") return { ...entry, seatId }
+    if (entry.type === "human") return { ...entry, ...playerIdentity(entry, "human"), seatId }
     const { profile, model } = entry
-    if (!model) return { type: "agent", seatId, name: profile.name, agent: new LocalBot(undefined, 280), timeoutMs: DEFAULT_TIMEOUT_MS }
+    const identity = playerIdentity(profile, "agent", model)
+    if (!model) return { ...identity, type: "agent", seatId, name: profile.name, agent: new LocalBot(undefined, 280), timeoutMs: DEFAULT_TIMEOUT_MS }
     const config = { ...model, strategyPrompt: profile.strategyPrompt, decisionRationale: profile.decisionRationale }
     return {
-      type: "agent", seatId, name: profile.name, modelId: model.id, timeoutMs: model.timeoutMs,
+      ...identity, type: "agent", seatId, name: profile.name, modelId: model.id, timeoutMs: model.timeoutMs,
       memory: { ...(profile.memory ?? defaultMemory) }, agent: createModelAgent(config, credentials),
     }
   }
