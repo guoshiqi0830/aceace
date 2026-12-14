@@ -7,6 +7,19 @@ export type SeatId = string
 export type Street = "preflop" | "flop" | "turn" | "river"
 export type SeatStatus = "active" | "folded" | "all-in" | "eliminated"
 
+export function priceToMatch(
+  opponents: readonly Pick<PlayerSnapshot, "status" | "streetContribution">[], streetBet: number,
+): number {
+  if (opponents.some(player => player.status === "active")) return streetBet
+  // A lone seat with chips can only match live wagers actually posted.
+  return opponents.reduce((highest, player) => player.status === "active" || player.status === "all-in"
+    ? Math.max(highest, player.streetContribution) : highest, 0)
+}
+
+export function chipsToCall(stack: number, streetContribution: number, price: number): number {
+  return Math.min(stack, Math.max(0, price - streetContribution))
+}
+
 export type Action =
   | { readonly type: "fold" | "check" | "call" }
   | { readonly type: "bet" | "raise"; readonly to: number }
@@ -342,17 +355,14 @@ export class HoldemEngine {
   }
 
   #price(hand: HandState, acting: number): number {
-    if (this.#players.some((player, seat) => seat !== acting && player.status === "active")) return hand.bet
-    // A lone seat with chips can only match actual live wagers, even against a short big blind.
-    return this.#players.reduce((highest, player, index) =>
-      index !== acting && eligible(player) ? Math.max(highest, player.streetContribution) : highest, 0)
+    return priceToMatch(this.#players.filter((_, seat) => seat !== acting), hand.bet)
   }
 
   #legalActions(hand: HandState): readonly LegalAction[] {
     if (hand.acting === null) return []
     const player = this.#players[hand.acting]
-    const toCall = this.#price(hand, hand.acting) - player.streetContribution
-    const legal: LegalAction[] = [{ type: "fold" }, toCall > 0 ? { type: "call", amount: Math.min(toCall, player.stack) } : { type: "check" }]
+    const toCall = chipsToCall(player.stack, player.streetContribution, this.#price(hand, hand.acting))
+    const legal: LegalAction[] = [{ type: "fold" }, toCall > 0 ? { type: "call", amount: toCall } : { type: "check" }]
     const mayRaise = player.actedAt === null || hand.bet - player.actedAt >= hand.lastFullRaise
     const canRespond = this.#players.some(other =>
       other !== player && other.status === "active" && other.stack + other.streetContribution > hand.bet)

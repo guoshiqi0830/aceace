@@ -19,6 +19,10 @@ function readUsage(value: unknown) {
 }
 
 export class OpenAICompatibleAgent implements PlayerAgent {
+  protectTrace(protect: (secret: string) => void): void {
+    if (this.#apiKey) protect(this.#apiKey)
+  }
+
   readonly #endpoint: string
   readonly #model: string
   readonly #apiKey?: string

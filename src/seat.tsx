@@ -98,6 +98,10 @@ export function Seat(props: {
     const action = lastAction()
     return action && action.action.type !== "fold" ? `${lastDecision()?.source === "fallback" ? "! " : ""}${visibleActionLabel(action)}` : ""
   }
+  const compactStatus = () => {
+    const current = badge()
+    return current === "ACTIVE" ? latest() || current : current || latest()
+  }
   const seatColor = () => folded() || out() ? colors.dim : acting() || won() || win() || flash() ? colors.gold : accent()
 
   if (props.arena) return (
@@ -141,7 +145,7 @@ export function Seat(props: {
         <box flexGrow={1} flexBasis={13} minWidth={6}>
           <box alignSelf="flex-start" maxWidth="100%" ref={box => { props.anchors.label = box }}>
             <text minWidth={0} maxWidth="100%" fg={seatColor()} wrapMode="none" truncate>
-              {[badge(), handValue() ? handRank(handValue()!.category) : latest()].filter(Boolean).join(" · ")}
+              {compactStatus()}
             </text>
           </box>
         </box>

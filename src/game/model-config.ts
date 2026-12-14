@@ -70,6 +70,8 @@ const credentialFields = new Set([
 
 const optionKey = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "")
 
+export const isCredentialField = (field: string): boolean => credentialFields.has(optionKey(field))
+
 export function validateRequestOptions(value: unknown): RequestOptions | undefined {
   if (value === undefined) return
   if (!object(value)) throw new Error("requestOptions must be an object")

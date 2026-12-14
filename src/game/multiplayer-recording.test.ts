@@ -91,6 +91,44 @@ for (const count of [2, 3, 4, 5, 6]) {
   })
 }
 
+test("seeded tables with unequal starting stacks round-trip through V2 and reproduce their final public state", async () => {
+  for (const seed of [10, 11, 12, 13, 14, 25, 26, 27, 28, 29]) await inDirectory(async root => {
+    let state = seed
+    const random = () => {
+      state = (Math.imul(1664525, state) + 1013904223) >>> 0
+      return state / 0x1_0000_0000
+    }
+    const players = ids.slice(0, 2 + seed % 5).map(seatId => ({ seatId, stack: 4 + Math.floor(random() * 75) }))
+    const seats = players.map(({ seatId }) => seat(seatId, { async decide(observation) {
+      const choice = observation.legalActions[Math.floor(random() * observation.legalActions.length)]
+      if (choice.type === "all-in") {
+        const wager = observation.legalActions.find(option => "maxTo" in option)
+        return wager ? { type: wager.type, to: wager.maxTo } : { type: "call" }
+      }
+      return "minTo" in choice ? { type: choice.type, to: choice.minTo } : { type: choice.type }
+    } }))
+    const controller = new GameController({
+      createEngine: () => new HoldemEngine({ players, random, maxHands: 4 }), seats,
+      actionDelayMs: 0, handDelayMs: 0, recording: { mode: seed % 2 ? "full" : "public", directory: root },
+    })
+    const { final } = await settled(controller)
+    const saved = await readMatch(final.recording!.path!)
+    expect(saved.issues, `seed ${seed}`).toEqual([])
+    const replay = new ReplayController(saved)
+    try {
+      const total = replay.getState().total
+      replay.seek(total)
+      expect(replay.getState().table.players.map(({ seatId, stack, status }) => ({ seatId, stack, status })))
+        .toEqual(final.table!.players.map(({ seatId, stack, status }) => ({ seatId, stack, status })))
+      expect(replay.getState().table.matchResult?.rankings).toEqual(final.result!.rankings)
+      const last = replay.getState().table
+      replay.stepBackward()
+      replay.stepForward()
+      expect(replay.getState().table).toEqual(last)
+    } finally { replay.dispose() }
+  })
+})
+
 test("six-seat Public and Full replays match every live transition, including side pots and a switch to heads-up", async () => {
   let calls = 0
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(request) {
@@ -216,6 +254,79 @@ test("untouched Phase 8 V1 Public and Full journals replay with the old seats an
 })
 
 const lines = (records: readonly MatchRecord[]) => records.map(record => JSON.stringify(record)).join("\n") + "\n"
+
+test("V2 checks recorded call amounts against the wager, affordable stack and short big blind", async () => {
+  const scenarios = [
+    { bank: [100, 100, 100], expected: [10, 5, 0], foldFirst: false },
+    { bank: [7, 100, 100], expected: [7, 5, 0], foldFirst: false },
+    { bank: [100, 100, 7], expected: [10, 2], foldFirst: true },
+  ]
+  for (const { bank, expected, foldFirst } of scenarios) await inDirectory(async root => {
+    const seats = ids.slice(0, 3).map(id => seat(id, { async decide(observation) {
+      return foldFirst && id === "one" ? { type: "fold" } : passive(observation)
+    } }))
+    const { final } = await settled(game(root, "public", seats, bank, 1))
+    const path = final.recording!.path!
+    const original = await readMatch(path)
+    expect(original.complete).toBe(true)
+    const turns = original.records.flatMap((row, index) => row.type === "acting-seat-changed" ? [{ row, index }] : []).slice(0, expected.length)
+    expect(turns.map(({ row }) => row.callAmount)).toEqual(expected)
+    for (const { row, index } of turns) {
+      const records = [...original.records]
+      records[index] = { ...row, callAmount: row.callAmount! === 0 ? 1 : row.callAmount! - 1 }
+      await writeFile(join(path, "events.jsonl"), lines(records))
+      const opened = await readMatch(path)
+      expect(opened.issues[0]).toContain("Inconsistent acting-seat-changed")
+      expect(opened.records).toEqual(original.records.slice(0, index))
+    }
+  })
+})
+
+test("a credential matching a schema token or a seat identity cannot corrupt a Full journal", async () => {
+  for (const secret of ["name", "call", "diamond", "one", "private-seat-identity"]) await inDirectory(async root => {
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(request) {
+      expect(request.headers.get("authorization")).toBe(`Bearer ${secret}`)
+      const body = await request.json() as { messages: { content: string }[] }
+      const { observation } = JSON.parse(body.messages[1].content) as { observation: PlayerObservation }
+      return Response.json({ choices: [{ message: {
+        content: JSON.stringify({ action: passive(observation).type, reason: `Bearer ${secret}` }),
+      } }] })
+    } })
+    try {
+      const first = secret === "private-seat-identity" ? secret : "one"
+      const agent = () => new OpenAICompatibleAgent({
+        baseUrl: server.url.origin, model: "fixture", strategyPrompt: "Fixture strategy", decisionRationale: true,
+        requestOptions: { thinking: { type: "disabled" }, custom: { description: secret, type: secret } },
+      }, secret)
+      const seats = [{ ...seat(first, agent()), name: secret }, seat("two", agent()), seat("three", agent())]
+      const { final } = await settled(game(root, "full", seats, [100, 100, 100], 2))
+      const path = final.recording!.path!
+      const original = await readMatch(path)
+      expect(original.issues).toEqual([])
+      const [opening] = original.metadata.config.seats
+      expect(opening.avatarId).toBe("diamond")
+      expect(opening.name).toBe("[redacted]")
+      if (first === secret) expect(opening.seatId).not.toBe(secret)
+      const decisions = original.records.filter(record => record.type === "decision-sent")
+      expect(decisions[0].redacted).toBe(true)
+      expect(decisions[0].request.parameters).toMatchObject({
+        thinking: { type: "disabled" }, custom: { description: "[redacted]", type: "[redacted]" },
+      })
+      const input = JSON.parse(decisions[0].request.input)
+      expect(input.observation.seatId).toBe(opening.seatId)
+      expect(input.observation.legalActions.some((action: { type: string }) => action.type === "call")).toBe(true)
+      const journal = await readFile(join(path, "events.jsonl"), "utf8")
+      expect(journal).not.toContain(`Bearer ${secret}`)
+      expect(journal).not.toContain('"authorization"')
+      if (first === secret) expect(journal).not.toContain(JSON.stringify(secret))
+      const replay = new ReplayController(original)
+      try {
+        replay.seek(replay.getState().total)
+        expect(replay.getState().table.players.map(player => player.stack)).toEqual(final.table!.players.map(player => player.stack))
+      } finally { replay.dispose() }
+    } finally { server.stop(true) }
+  })
+})
 
 test("V2 rejects forged pots, cards, odd chips, rankings and eliminated seats while preserving each valid prefix", async () => {
   await inDirectory(async root => {

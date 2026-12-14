@@ -1,5 +1,5 @@
 import { bestFive, compareHands, evaluateFive, standardDeck, type Card } from "../holdem/cards"
-import { rankStacks, type Action, type SeatStatus, type Street } from "../holdem/engine"
+import { chipsToCall, priceToMatch, rankStacks, type Action, type SeatStatus, type Street } from "../holdem/engine"
 import { partitionPots, splitPot } from "../holdem/pots"
 import { parseIdentity } from "../player-identity"
 import { publicSeat } from "./record-projection"
@@ -61,8 +61,8 @@ function options(value: unknown) {
   const { stream, ...parameters } = value
   if (stream !== undefined && stream !== false) return false
   try {
-    validateRequestOptions(parameters)
-    return !redactor.text(JSON.stringify(parameters)).redacted
+    const validated = validateRequestOptions(parameters)!
+    return isDeepStrictEqual(redactor.parameters(validated), validated)
   } catch { return false }
 }
 
@@ -169,7 +169,7 @@ function requestInput(value: unknown) {
   if (typeof value !== "string") return false
   try {
     const input = JSON.parse(value)
-    return options(input) && !redactor.input(value).redacted
+    return object(input) && !redactor.input(value).redacted
   } catch {
     // Older logs can hold a safely redacted request whose embedded JSON is no longer parseable.
     return safeText(value)
@@ -257,6 +257,7 @@ interface HandLedger {
   bigBlind?: string
   starting: ReadonlyMap<string, number>
   statuses: Map<string, SeatStatus>
+  streetBet: number
   toCall?: number
   refunded?: boolean
   street: Street
@@ -332,7 +333,7 @@ export class MatchValidator {
           .find(seat => participants.includes(seat))
         if (hand ? (participants.length === 2 ? big : record.dealerSeat) !== clockwiseFrom : record.dealerSeat !== participants[0]) return false
       } else if (hand?.dealer === record.dealerSeat || participants.length !== 2) return false
-      this.#hand = { id: record.handId, dealer: record.dealerSeat, street: "preflop", pot: 0, posted: 0, board: [],
+      this.#hand = { id: record.handId, dealer: record.dealerSeat, street: "preflop", streetBet: config.blinds.big, pot: 0, posted: 0, board: [],
         participants, smallBlind: record.smallBlindSeat, bigBlind: record.bigBlindSeat,
         starting: new Map(this.#balances),
         statuses: new Map([...this.#balances].map(([id, stack]) => [id, stack > 0 ? "active" : "eliminated"])),
@@ -389,6 +390,7 @@ export class MatchValidator {
         if (record.cards.some(card => known.has(card))) return false
         hand.board.push(...record.cards)
         hand.street = record.street
+        hand.streetBet = 0
         hand.boardSinceAction = true
         hand.invested.clear()
         return true
@@ -397,7 +399,7 @@ export class MatchValidator {
         if (!hand.dealt || hand.acting || this.#live(hand).length < 2 || hand.revealed || hand.refunded
           || hand.statuses.get(record.seatId) !== "active" || !this.#balances.get(record.seatId)
           || record.actionVersion !== hand.actionVersion + 1
-          || this.#v2 && record.callAmount! > this.#balances.get(record.seatId)!
+          || this.#v2 && record.callAmount !== this.#callAmount(hand, record.seatId)
           || !this.#v2 && hand.actionVersion === 0 && record.seatId !== hand.dealer) return false
         hand.acting = record.seatId
         hand.toCall = record.callAmount
@@ -440,6 +442,13 @@ export class MatchValidator {
       const status = hand.statuses.get(seatId)
       return status === "active" || status === "all-in"
     })
+  }
+
+  #callAmount(hand: HandLedger, seatId: string): number {
+    const opponents = hand.participants.filter(id => id !== seatId).map(id => ({
+      status: hand.statuses.get(id)!, streetContribution: hand.invested.get(id) ?? 0,
+    }))
+    return chipsToCall(this.#balances.get(seatId)!, hand.invested.get(seatId) ?? 0, priceToMatch(opponents, hand.streetBet))
   }
 
   #partition(hand: HandLedger) {
@@ -496,6 +505,7 @@ export class MatchValidator {
     }
     if (this.#v2 && record.source === "fallback" && play.type !== (call > 0 ? "fold" : "check")) return false
     if (!this.#movement(hand, record, false, play.type === "fold")) return false
+    if ("to" in play) hand.streetBet = play.to
     this.#commit = undefined
     hand.acting = undefined
     hand.boardSinceAction = false

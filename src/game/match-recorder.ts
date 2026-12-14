@@ -72,17 +72,20 @@ export class MatchRecorder {
     this.mode = mode
     this.directory = join(options.directory ?? recordingsDirectory(), started.matchId)
     this.redactor = redactor
+    redactor.bindSeats(started.seats.map(seat => seat.seatId))
     this.#info = { mode, status: "recording" }
+    const safe = (value: string | undefined) => value === undefined ? undefined : redactor.text(value).text
     this.#metadata = {
-      schemaVersion: 2, matchId: started.matchId, recordingMode: mode, gameVersion: options.gameVersion,
-      config: {
+      schemaVersion: 2, matchId: started.matchId, recordingMode: mode, gameVersion: safe(options.gameVersion),
+      config: redactor.seatReferences({
         mode: started.seats.some(seat => seat.type === "human") ? "human" : "spectator",
         seats: (mode === "full" ? seats : seats.map(publicSeat)).map(seat => ({
-          ...this.redactor.clean(seat), seatId: seat.seatId, type: seat.type, provider: seat.provider,
+          ...seat, name: redactor.text(seat.name).text, profileId: safe(seat.profileId), modelId: safe(seat.modelId),
+          connectionId: safe(seat.connectionId), requestOptions: seat.requestOptions && redactor.parameters(seat.requestOptions),
           ...(seat.strategy ? { strategy: this.redactor.strategy(seat.strategy) } : {}),
         })),
         startingStacks: started.startingStacks, blinds: started.blinds, maxHands: started.maxHands,
-      },
+      }),
       startedAt: started.at, endedAt: null, lastSequence: 0, recordCount: 0, completedHands: 0,
       status: "running", integrity: "pending", finalResult: null,
     }
@@ -93,10 +96,10 @@ export class MatchRecorder {
   append(record: HistoryRecord) {
     if (this.#failed || this.#sealed || this.#ending) return
     // Both journals retain the original global sequence. Public has deliberate gaps.
-    const projected = this.mode === "public" ? publicRecord(record) : record
+    const projected = this.redactor.seatReferences(this.mode === "public" ? publicRecord(record) : record)
     if (!projected) return
     this.#queue.push(projected.type === "match-started"
-      ? { ...projected, seats: projected.seats.map(seat => ({ ...seat, name: this.redactor.text(seat.name).text })) }
+      ? { ...projected, seats: this.#metadata.config.seats.map(publicSeat) }
       : projected.type === "decision-requested" && projected.modelId !== undefined
         ? { ...projected, modelId: this.redactor.text(projected.modelId).text } : projected)
     if (projected.type === "match-ended" || projected.type === "match-abandoned" || projected.type === "match-interrupted") {

@@ -259,11 +259,13 @@ export class GameController {
   startMatch(): boolean {
     if (this.#state.phase !== "ready") return false
     const redactor = new RecordRedactor([...(this.options.traceSecrets ?? []), ...(this.options.recording?.secrets ?? [])])
+    for (const seat of this.#seats) if (seat.type === "agent") seat.agent.protectTrace?.(secret => redactor.add(secret))
     for (const seat of this.#seats) {
       if (seat.type === "agent") redactor.validateStrategy(seat.agent.modelInfo?.strategyPrompt ?? "")
     }
     const engine = this.options.createEngine()
     const initial = engine.getSnapshot()
+    redactor.bindSeats(initial.players.map(seat => seat.seatId))
     if (initial.players.length !== this.#seats.length || !initial.players.every(({ seatId }) => this.#seats.some((seat) => seat.seatId === seatId))) {
       throw new Error("Configured seats must match engine seats")
     }
@@ -561,7 +563,7 @@ export class GameController {
         const model = redactor.text(payload.model)
         const protocol = redactor.text(payload.protocol)
         const input = redactor.input(payload.input)
-        const parameters = redactor.clean(payload.parameters)
+        const parameters = redactor.parameters(payload.parameters)
         history.decisionSent({ ...request.turn, requestId: request.id }, {
           provider: payload.provider, model: model.text, protocol: protocol.text, input: input.text, parameters,
           promptVersion: request.strategy?.version ?? 1,

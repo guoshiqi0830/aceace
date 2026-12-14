@@ -1,4 +1,4 @@
-import type { RequestOptions } from "./model-config"
+import { isCredentialField, type RequestOptions } from "./model-config"
 
 export interface StrategyVersion {
   readonly seatId: string
@@ -44,8 +44,22 @@ export interface DecisionTraceSink {
   received(reply: ProviderReply): void
 }
 
+const seatFields = new Set(["seatId", "dealerSeat", "smallBlindSeat", "bigBlindSeat", "winner", "leader",
+  "participatingSeats", "contendingSeats", "eliminatedSeats", "allInSeats", "dealOrder", "eligibleSeats", "contributors", "winners"])
+const fixedValues: Readonly<Partial<Record<string, readonly string[]>>> = {
+  type: ["fold", "check", "call", "bet", "raise", "all-in"],
+  status: ["active", "folded", "all-in", "eliminated"],
+  street: ["preflop", "flop", "turn", "river"],
+  reason: ["fold", "showdown"],
+  category: ["high-card", "one-pair", "two-pair", "three-of-a-kind", "straight", "flush", "full-house", "four-of-a-kind", "straight-flush"],
+}
+const cardFields = new Set(["cards", "holeCards", "ownHoleCards", "board", "finalBoard"])
+const optionFields = new Set(["reasoning_effort", "temperature", "max_tokens", "max_completion_tokens", "top_p",
+  "thinking", "type", "stream", "seed", "stop", "n", "frequency_penalty", "presence_penalty"])
+
 export class RecordRedactor {
   #secrets: string[] = []
+  #aliases = new Map<string, string>()
 
   constructor(secrets: readonly string[] = []) {
     for (const secret of secrets) this.add(secret)
@@ -65,6 +79,24 @@ export class RecordRedactor {
   strategy<T extends { readonly prompt: string }>(value: T): T & { readonly redacted?: boolean } {
     const prompt = this.text(value.prompt)
     return { ...value, prompt: prompt.text, ...(prompt.redacted ? { redacted: true } : {}) }
+  }
+
+  bindSeats(seats: readonly string[]) {
+    const used = new Set(seats)
+    let index = 0
+    this.#aliases.clear()
+    for (const seat of seats) {
+      if (!this.text(seat).redacted) continue
+      // Generated aliases must also avoid collisions with real seats and known credentials.
+      let alias: string
+      do { alias = `seat-${++index}` } while (used.has(alias) || this.text(alias).redacted)
+      used.add(alias)
+      this.#aliases.set(seat, alias)
+    }
+  }
+
+  seatReferences<T>(value: T): T {
+    return this.#aliases.size ? this.#map(value, "seats") as T : value
   }
 
   text(input: string, limit = Infinity): RecordedText {
@@ -90,16 +122,36 @@ export class RecordRedactor {
   input(raw: string): RecordedText {
     let parsed: unknown
     try { parsed = JSON.parse(raw) } catch { return this.text(raw) }
-    const cleaned = JSON.stringify(this.clean(parsed))
+    const cleaned = JSON.stringify(this.#map(parsed, "input"))
     const original = JSON.stringify(parsed)
     return { text: cleaned === original ? raw : cleaned, redacted: cleaned !== original, truncated: false }
   }
 
-  clean<T>(value: T): T {
-    if (typeof value === "string") return this.text(value).text as T
-    if (Array.isArray(value)) return value.map(item => this.clean(item)) as T
+  parameters(value: RequestOptions): RequestOptions {
+    return this.#map(value, "parameters") as RequestOptions
+  }
+
+  #map(value: unknown, mode: "seats" | "input" | "parameters", field = "", parent = ""): unknown {
+    if (mode === "seats" && (field === "request" || field === "requestOptions")) return value
+    if (typeof value === "string") {
+      if (mode !== "parameters" && seatFields.has(field)) {
+        return this.#aliases.get(value) ?? (mode === "input" ? this.text(value).text : value)
+      }
+      if (mode === "seats") return value
+      if (mode === "input" && (Object.hasOwn(fixedValues, field) && fixedValues[field]?.includes(value)
+        || cardFields.has(field) && /^[2-9TJQKA][cdhs]$/.test(value))) return value
+      if (mode === "parameters" && parent === "thinking" && field === "type" && (value === "enabled" || value === "disabled")) return value
+      return this.text(value).text
+    }
+    if (Array.isArray(value)) return value.map(item => this.#map(item, mode, field, parent))
     if (value !== null && typeof value === "object") {
-      return Object.fromEntries(Object.entries(value).map(([key, entry]) => [this.text(key).text, this.clean(entry)])) as T
+      return Object.fromEntries(Object.entries(value).flatMap(([key, entry]) => {
+        if (mode !== "seats" && (isCredentialField(key) && field !== "opponentStatsBySeat" || terminalText(key) !== key
+          || mode === "parameters" && !optionFields.has(key) && this.text(key).redacted)) return []
+        const name = mode !== "parameters" && field === "opponentStatsBySeat" ? this.#aliases.get(key) ?? key : key
+        if (mode === "input" && field === "opponentStatsBySeat" && this.text(name).redacted) return []
+        return [[name, this.#map(entry, mode, key, field)]]
+      }))
     }
     return value
   }
