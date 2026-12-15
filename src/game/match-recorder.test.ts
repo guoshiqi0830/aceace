@@ -78,7 +78,7 @@ test("serializes the actual mock requests, legal and fallback replies, and a sep
       const model = { id: "fixture", name: "Fixture", model: "mock-poker", provider: "openai-compatible" as const,
         baseUrl: server.url.href, timeoutMs: 2000, credentialSource: "session" as const, requestOptions: { temperature: 0.1 } }
       credentials.set(model, mockKey)
-      const profile = { id: "shared", name: "Shared", modelId: model.id,
+      const profile = { id: "shared", name: "Shared", modelId: model.id, statsId: crypto.randomUUID(),
         strategyPrompt: "Observe only public actions.", decisionRationale: true, memory: { ...defaultMemory } }
       const config: GameConfig = { ...defaultConfig, players: [profile], models: [model] }
       const selection = { mode: "spectator", firstPlayer: "shared", secondPlayer: "shared", maxHands: 3 } as const
@@ -154,7 +154,13 @@ test("serializes the actual mock requests, legal and fallback replies, and a sep
       for (const record of pub.match.records.filter(record => record.type === "hole-cards-dealt")) {
         expect(record.hands.every(hand => hand.cards.every(card => card === null))).toBe(true)
       }
+      for (const { match, requests } of [full, off, pub]) {
+        expect(match.metadata.config.seats.map(seat => seat.statsId)).toEqual([profile.statsId, profile.statsId])
+        expect(match.records[0]).toMatchObject({ type: "match-started", seats: [{ statsId: profile.statsId }, { statsId: profile.statsId }] })
+        expect(JSON.stringify(requests)).not.toContain(profile.statsId)
+      }
       const publicData = JSON.stringify(pub.match)
+      expect(publicData).not.toMatch(/"profileId"|"modelId"|"connectionId"/)
       expect(publicData).not.toMatch(/fixture rationale|private analysis|fixture summary|Observe only|decision-sent|"requestId"/)
       expect(pub.match.records.filter(event => event.type === "action-taken")).toHaveLength(pub.requests.length)
       expect(pub.match.metadata.lastSequence).toBeGreaterThan(pub.match.metadata.recordCount)

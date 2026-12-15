@@ -11,6 +11,7 @@ import { readMatch } from "./match-reader"
 import { OpenAICompatibleAgent } from "./openai-agent"
 import { applyVisibleEvent } from "./presentation"
 import type { RecordingMode } from "./recording-types"
+import { matchReport } from "../analytics/match-report"
 import { ReplayController } from "./replay"
 import type { MatchRecord } from "./match-history"
 import type { PlayerObservation, TableView } from "./views"
@@ -92,13 +93,15 @@ for (const count of [2, 3, 4, 5, 6]) {
 }
 
 test("seeded tables with unequal starting stacks round-trip through V2 and reproduce their final public state", async () => {
-  for (const seed of [10, 11, 12, 13, 14, 25, 26, 27, 28, 29]) await inDirectory(async root => {
+  for (const seed of [10, 11, 12, 13, 14, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]) await inDirectory(async root => {
     let state = seed
     const random = () => {
       state = (Math.imul(1664525, state) + 1013904223) >>> 0
       return state / 0x1_0000_0000
     }
-    const players = ids.slice(0, 2 + seed % 5).map(seatId => ({ seatId, stack: 4 + Math.floor(random() * 75) }))
+    const blinds = seed < 30 ? { small: 5, big: 10 } : seed < 35 ? { small: 3, big: 7 } : { small: 500, big: 1000 }
+    const scale = seed < 35 ? 1 : 1000
+    const players = ids.slice(0, 2 + seed % 5).map(seatId => ({ seatId, stack: scale * (4 + Math.floor(random() * 75)) }))
     const seats = players.map(({ seatId }) => seat(seatId, { async decide(observation) {
       const choice = observation.legalActions[Math.floor(random() * observation.legalActions.length)]
       if (choice.type === "all-in") {
@@ -108,10 +111,16 @@ test("seeded tables with unequal starting stacks round-trip through V2 and repro
       return "minTo" in choice ? { type: choice.type, to: choice.minTo } : { type: choice.type }
     } }))
     const controller = new GameController({
-      createEngine: () => new HoldemEngine({ players, random, maxHands: 4 }), seats,
+      createEngine: () => new HoldemEngine({ players, blinds, random, maxHands: 4 }), seats,
       actionDelayMs: 0, handDelayMs: 0, recording: { mode: seed % 2 ? "full" : "public", directory: root },
     })
-    const { final } = await settled(controller)
+    const { final, batches } = await settled(controller)
+    const totalChips = players.reduce((sum, player) => sum + player.stack, 0)
+    for (const { after } of batches) {
+      const inPlay = after.hand?.result ? 0 : after.hand?.pot ?? 0
+      expect(after.players.reduce((sum, player) => sum + player.stack, inPlay), `seed ${seed}`).toBe(totalChips)
+    }
+    expect(final.decisions.some(row => row.source === "fallback")).toBe(false)
     const saved = await readMatch(final.recording!.path!)
     expect(saved.issues, `seed ${seed}`).toEqual([])
     const replay = new ReplayController(saved)
@@ -154,6 +163,18 @@ test("six-seat Public and Full replays match every live transition, including si
         expect(batches.at(-1)!.after.matchResult?.rankings).toEqual(records.metadata.finalResult?.rankings!)
         expect(batches.filter(batch => batch.events.some(event => event.type === "hand-started"))
           .map(batch => batch.after.hand!.positions!.participatingSeats.length)).toEqual([6, 3, 2])
+        const report = matchReport(records)!
+        expect(report.players.map(p => p.hands).sort()).toEqual([1, 1, 1, 2, 3, 3])
+        expect(report.players.reduce((sum, p) => sum + p.net, 0)).toBe(0)
+        expect(report.fallbacks).toBe(1)
+        for (const player of report.players) {
+          expect(player.bb100).toBe(player.net / 10 * 100 / player.hands)
+          const showdowns = records.records.filter(row => row.type === "hand-settled"
+            && row.result.reason === "showdown" && row.result.hands.some(h => h.seatId === player.seatId))
+          const wins = showdowns.filter(row => row.type === "hand-settled"
+            && row.result.pots!.some(pot => pot.winners.includes(player.seatId)))
+          expect(player.wsd).toBe(showdowns.length ? wins.length / showdowns.length : null)
+        }
         const full = mode === "full"
         const journal = await readFile(join(path, "events.jsonl"), "utf8")
         for (const file of [journal, await readFile(join(path, "metadata.json"), "utf8")]) {
@@ -429,5 +450,106 @@ test("recording keeps the human match identity after elimination and continued o
       expect(saved.complete).toBe(true)
       expect(saved.records.filter(row => row.type === "hand-started").map(row => row.participatingSeats)).toEqual([ids.slice(0, 3), ids.slice(1, 3)])
     } finally { stop(); controller.exit(); await controller.flushRecording() }
+  })
+})
+
+test("custom lobby stakes survive recording and replay", async () => {
+  await inDirectory(async root => {
+    const seats = ids.slice(0, 3).map(id => seat(id, new LocalBot(() => 0.99)))
+    const players = seats.map(({ seatId }) => ({ seatId, stack: 2500 }))
+    const blinds = { small: 10, big: 25 }
+    const { final } = await settled(new GameController({
+      createEngine: () => new HoldemEngine({ players, blinds, deck: deck(), maxHands: 2 }),
+      seats, recording: { mode: "public", directory: root }, actionDelayMs: 0, handDelayMs: 0,
+    }))
+    const saved = await readMatch(final.recording!.path!)
+    expect(saved.issues).toEqual([])
+    expect(saved.metadata.config.startingStacks).toEqual(players)
+    const replay = new ReplayController(saved)
+    try {
+      expect(replay.getState().table.blinds).toEqual(blinds)
+      replay.seek(replay.getState().total)
+      expect(replay.getState().table.matchResult?.rankings).toEqual(final.result!.rankings)
+    } finally { replay.dispose() }
+  })
+})
+
+test("V2 rejects calls relabelled as raises or opening bets, even against a short blind", async () => {
+  for (const bigBlindStack of [100, 7]) await inDirectory(async root => {
+    const seats = ids.slice(0, 3).map(id => seat(id, { async decide(view) { return passive(view) } }))
+    const { final } = await settled(game(root, "public", seats, [100, 100, bigBlindStack], 1))
+    const path = final.recording!.path!
+    const original = await readMatch(path)
+    expect(original.complete).toBe(true)
+    const index = original.records.findIndex(row => row.type === "action-taken")
+    const call = original.records[index]
+    if (call.type !== "action-taken") throw new Error("Missing call")
+    expect(call.action.type).toBe("call")
+    expect(call.streetContribution).toBe(10)
+    for (const type of ["raise", "bet"] as const) {
+      const records = [...original.records]
+      records[index] = { ...call, action: { type, to: call.streetContribution } }
+      await writeFile(join(path, "events.jsonl"), lines(records))
+      const opened = await readMatch(path)
+      expect(opened.complete).toBe(false)
+      expect(opened.issues[0]).toContain("Inconsistent action-taken")
+      expect(opened.records).toEqual(original.records.slice(0, index))
+    }
+  })
+})
+
+test("V2 distinguishes a preflop raise from a postflop opening bet", async () => {
+  await inDirectory(async root => {
+    const seats = ids.slice(0, 3).map(id => seat(id, { async decide(view) {
+      const wager = view.legalActions.find(action => "minTo" in action)
+      if (wager && (view.street === "preflop" && id === "one" || view.street === "flop" && wager.type === "bet")) {
+        return { type: wager.type, to: wager.minTo }
+      }
+      return passive(view)
+    } }))
+    const { final } = await settled(game(root, "public", seats, [200, 200, 200], 1))
+    const path = final.recording!.path!
+    const original = await readMatch(path)
+    expect(original.complete).toBe(true)
+    for (const type of ["raise", "bet"] as const) {
+      const index = original.records.findIndex(row => row.type === "action-taken" && row.action.type === type)
+      const row = original.records[index]
+      if (row?.type !== "action-taken" || !("to" in row.action)) throw new Error(`Missing ${type}`)
+      const records = [...original.records]
+      records[index] = { ...row, action: { type: type === "raise" ? "bet" : "raise", to: row.action.to } }
+      await writeFile(join(path, "events.jsonl"), lines(records))
+      const opened = await readMatch(path)
+      expect(opened.issues[0]).toContain("Inconsistent action-taken")
+      expect(opened.records).toHaveLength(index)
+    }
+  })
+})
+
+test("V2 stops before repeated, skipped or out-of-order actors and premature street changes", async () => {
+  await inDirectory(async root => {
+    const seats = ids.slice(0, 3).map(id => seat(id, { async decide(view) { return passive(view) } }))
+    const { final } = await settled(game(root, "public", seats, [100, 100, 100], 1))
+    const path = final.recording!.path!
+    const original = await readMatch(path)
+    expect(original.complete).toBe(true)
+    const turns = original.records.flatMap((row, index) => row.type === "acting-seat-changed" ? [{ index, row }] : [])
+    expect(turns.slice(3, 6).map(({ row }) => row.seatId)).toEqual(["two", "three", "one"])
+    for (const [turn, seatId] of [[0, "three"], [3, "three"], [4, "two"], [4, "one"]] as const) {
+      const { index, row } = turns[turn]
+      const records = [...original.records]
+      records[index] = { ...row, seatId }
+      const action = records[index + 1]
+      if (action.type !== "action-taken") throw new Error("Expected public action")
+      records[index + 1] = { ...action, seatId }
+      await writeFile(join(path, "events.jsonl"), lines(records))
+      const opened = await readMatch(path)
+      expect(opened.complete).toBe(false)
+      expect(opened.issues[0]).toContain("Inconsistent acting-seat-changed")
+      expect(opened.records).toEqual(original.records.slice(0, index))
+    }
+    const records = [...original.records]
+    records.splice(turns[5].index, 2)
+    await writeFile(join(path, "events.jsonl"), lines(records))
+    expect((await readMatch(path)).issues[0]).toContain("Inconsistent board-revealed")
   })
 })

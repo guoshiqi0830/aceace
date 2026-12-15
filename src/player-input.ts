@@ -2,11 +2,12 @@ import type { LegalAction } from "./holdem/engine"
 
 export type ActionMenu = "actions" | "presets" | "custom" | "all-in"
 
+export const actionKeys = {
+  fold: "f", call: "c", check: "c", raise: "r", bet: "r", "all-in": "a",
+} satisfies Record<LegalAction["type"], string>
+
 export function actionShortcut(key: string, actions: readonly LegalAction[]): LegalAction | undefined {
-  if (key === "f") return actions.find(action => action.type === "fold")
-  if (key === "c") return actions.find(action => action.type === "check" || action.type === "call")
-  if (key === "r") return actions.find(action => "minTo" in action)
-  if (key === "a") return actions.find(action => action.type === "all-in")
+  return actions.find(action => actionKeys[action.type] === key)
 }
 
 export function isAmountEditKey(key: string): boolean {

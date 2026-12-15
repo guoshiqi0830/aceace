@@ -1,4 +1,4 @@
-import { Show, createSignal } from "solid-js"
+import { Match, Switch, createSignal } from "solid-js"
 import { loadConfig, type LoadedConfig } from "./config"
 import { type EffectsConfig } from "./effects-config"
 import { GameController } from "./game/controller"
@@ -8,18 +8,25 @@ import { HoldemEngine } from "./holdem/engine"
 import { availableProfile, initialSeats } from "./lobby-seats"
 import { Lobby, type LobbyDraft } from "./lobby"
 import { MatchLibrary } from "./match-library"
+import { defaultStakes, type Stakes } from "./stakes"
 import { Settings } from "./settings"
 import { PokerTable } from "./table"
 import { nextAnimationSpeed, type AnimationSpeed } from "./table-animation"
 
-export function App(props: { initialConfig: LoadedConfig; onMatch?: (controller: GameController | null) => void }) {
+type Screen = "lobby" | "settings" | "history" | { controller: GameController; effects: EffectsConfig }
+
+export function App(props: {
+  initialConfig: LoadedConfig
+  initialStakes?: Stakes
+  onStakes?: (stakes: Stakes) => void
+  onMatch?: (controller: GameController | null) => void
+}) {
   const credentials = new CredentialStore()
   const [loaded, setLoaded] = createSignal(props.initialConfig)
-  const [playing, setPlaying] = createSignal<{ controller: GameController; effects: EffectsConfig } | null>(null)
-  const [settings, setSettings] = createSignal(false)
-  const [history, setHistory] = createSignal(false)
+  const [screen, navigate] = createSignal<Screen>("lobby")
+  const back = () => navigate("lobby")
   const [lobby, setLobby] = createSignal<LobbyDraft>({
-    menu: "human", human: initialSeats(""), spectator: initialSeats("20"),
+    menu: "human", stakes: props.initialStakes ?? defaultStakes, human: initialSeats(""), spectator: initialSeats("20"),
   })
   const [speed, setSpeed] = createSignal<AnimationSpeed>(loaded().data.game.effects.speed)
   const cycleSpeed = () => setSpeed(nextAnimationSpeed)
@@ -37,17 +44,21 @@ export function App(props: { initialConfig: LoadedConfig; onMatch?: (controller:
   function start(selection: MatchSelection): string | undefined {
     try {
       const config = loaded().data
+      const { small, big, stack } = lobby().stakes
       const setup = captureMatchSetup(config, selection)
       const seats = createMatchSeats(setup, credentials)
       const match = new GameController({
         seats, maxHands: setup.maxHands,
         traceSecrets: credentials.recordingSecrets(setup.seats.flatMap(seat => seat.type === "agent" && seat.model ? [seat.model] : [])),
         recording: { mode: config.game.recording ?? "public", seats: startedAt => recordingSeats(setup, seats, startedAt) },
-        createEngine: () => new HoldemEngine({ players: seats.map(({ seatId }) => ({ seatId, stack: 1000 })), maxHands: setup.maxHands }),
+        createEngine: () => new HoldemEngine({
+          players: seats.map(({ seatId }) => ({ seatId, stack })), blinds: { small, big }, maxHands: setup.maxHands,
+        }),
       })
       if (match.startMatch()) {
+        props.onStakes?.(lobby().stakes)
         props.onMatch?.(match)
-        setPlaying({ controller: match, effects: setup.effects })
+        navigate({ controller: match, effects: setup.effects })
       }
       else return "Could not start match"
     } catch (error) {
@@ -55,21 +66,26 @@ export function App(props: { initialConfig: LoadedConfig; onMatch?: (controller:
     }
   }
 
+  const match = () => {
+    const current = screen()
+    return typeof current === "object" && current
+  }
+
   return (
-    <Show when={playing()} keyed fallback={
-      <Show when={settings()} fallback={
-        <Show when={history()} fallback={
-          <Lobby config={loaded()} credentials={credentials} draft={lobby()} update={patch => setLobby(state => ({ ...state, ...patch }))}
-            start={start} openSettings={() => setSettings(true)} openHistory={() => setHistory(true)} speed={speed()} cycleSpeed={cycleSpeed} />
-        }>
-          <MatchLibrary speed={speed()} effects={loaded().data.game.effects} cycleSpeed={cycleSpeed} onBack={() => setHistory(false)} />
-        </Show>
-      }>
-        <Settings saved={loaded()} credentials={credentials} onUpdate={applyConfig} reload={loadConfig} onBack={() => setSettings(false)} />
-      </Show>
+    <Switch fallback={
+      <Lobby config={loaded()} credentials={credentials} draft={lobby()} update={patch => setLobby(state => ({ ...state, ...patch }))}
+        start={start} openSettings={() => navigate("settings")} openHistory={() => navigate("history")} speed={speed()} cycleSpeed={cycleSpeed} />
     }>
-      {match => <PokerTable controller={match.controller} effects={match.effects} speed={speed()} cycleSpeed={cycleSpeed}
-        onLobby={() => { props.onMatch?.(null); setPlaying(null) }} />}
-    </Show>
+      <Match when={screen() === "settings"}>
+        <Settings saved={loaded()} credentials={credentials} onUpdate={applyConfig} reload={loadConfig} onBack={back} />
+      </Match>
+      <Match when={screen() === "history"}>
+        <MatchLibrary speed={speed()} effects={loaded().data.game.effects} cycleSpeed={cycleSpeed} onBack={back} />
+      </Match>
+      <Match when={match()} keyed>
+        {game => <PokerTable controller={game.controller} effects={game.effects} speed={speed()} cycleSpeed={cycleSpeed}
+          onLobby={() => { props.onMatch?.(null); back() }} />}
+      </Match>
+    </Switch>
   )
 }

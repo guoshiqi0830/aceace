@@ -1,12 +1,13 @@
 import type { MatchRecord } from "./match-history"
-import type { FinalResult, RecordedSeat, RecordingMode } from "./recording-types"
+import { validStatsId, type FinalResult, type RecordedSeat, type RecordingMode } from "./recording-types"
 
 export function safeRecordingMode(mode: RecordingMode, seats: readonly RecordedSeat[]): RecordingMode {
   return mode === "full" && seats.some(seat => seat.provider === "codex") ? "public" : mode
 }
 
-export function publicSeat({ seatId, name, type, avatarId, accentColor }: RecordedSeat): RecordedSeat {
-  return { seatId, name, type, ...(avatarId ? { avatarId } : {}), ...(accentColor ? { accentColor } : {}) }
+export function publicSeat({ seatId, name, type, avatarId, accentColor, statsId }: RecordedSeat): RecordedSeat {
+  return { seatId, name, type, ...(validStatsId(statsId) ? { statsId } : {}),
+    ...(avatarId ? { avatarId } : {}), ...(accentColor ? { accentColor } : {}) }
 }
 
 const stacks = (rows: readonly { seatId: string; stack: number }[]) => rows.map(({ seatId, stack }) => ({ seatId, stack }))

@@ -18,9 +18,10 @@ import { colors, decisionLabel, visibleActionLabel } from "./table-theme"
 
 const spectator: Viewpoint = { kind: "spectator" }
 
-export function ReplayScreen(props: { match: ReadMatch; speed: AnimationSpeed; effects: EffectsConfig; cycleSpeed: () => void; onBack: () => void }) {
+export function ReplayScreen(props: { match: ReadMatch; initialHand?: number; speed: AnimationSpeed; effects: EffectsConfig; cycleSpeed: () => void; onBack: () => void }) {
   const dimensions = useTerminalDimensions()
   const controller = new ReplayController(props.match)
+  if (props.initialHand !== undefined) controller.seekHand(props.initialHand)
   const seats = props.match.metadata.config.seats
   const isPublic = props.match.metadata.recordingMode === "public"
   const [state, setState] = createSignal(controller.getState())

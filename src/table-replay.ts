@@ -9,7 +9,7 @@ import {
 } from "@opentui/core"
 import { extend, useRenderer } from "@opentui/solid"
 import { createSignal } from "solid-js"
-import { between, chipCount, chipPosition, type Point, type WinLevel } from "./chip-effects"
+import { dealPosition, chipCount, chipPosition, type Point, type WinLevel } from "./chip-effects"
 import type { EffectsConfig } from "./effects-config"
 import type { TableView, VisibleGameEvent } from "./game/views"
 import type { SeatId } from "./holdem/engine"
@@ -100,8 +100,7 @@ class TableMotion extends Renderable {
       if (!card) return
       const slot = seats.get(card.seatId)?.cards[card.slot]
       if (!slot) return
-      const arrive = 1 - (1 - card.progress) ** 2
-      const point = between(center(deck), center(slot), arrive)
+      const point = dealPosition(center(deck), center(slot), card.progress, card.slot)
       this.drawChipOrCard(buffer, "░◆░", { x: point.x - 1, y: point.y }, cardInk, cardBack)
     } else if (effect.kind === "chips" && effect.motion) {
       const { event, bigBlind } = effect

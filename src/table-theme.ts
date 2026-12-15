@@ -3,9 +3,10 @@ import type { PublicAction } from "./game/views"
 import type { LegalAction, SeatId, Street } from "./holdem/engine"
 
 export const colors = {
-  background: "#101A16", felt: "#193D2E", panel: "#17261E", border: "#3C5F4B",
-  ink: "#F6EDD9", muted: "#A3B7A9", dim: "#708F7D", gold: "#F3CC80", face: "#F3E8CE",
-  blackSuit: "#172820", redSuit: "#A62E38", back: "#315947", empty: "#204635", error: "#FFAA9E",
+  background: "#091419", panel: "#11232A", border: "#387268", felt: "#103C36",
+  ink: "#F1F5EC", muted: "#A9C4C0", dim: "#81A7A2", gold: "#FFD182", mint: "#72E2BB", sky: "#91CFFF",
+  face: "#FFF5DF", blackSuit: "#102229", redSuit: "#BC3045", back: "#285361",
+  empty: "#1C5048", error: "#FF9D91",
 }
 
 export const title = (word: string) => word[0].toUpperCase() + word.slice(1)

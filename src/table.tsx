@@ -5,19 +5,20 @@ import { ActionPanel, actionPanelHeight } from "./action-panel"
 import { ArenaDetails, arenaRankingRows, potDetailRows, wrapDetailRows } from "./arena-details"
 import { TableFelt } from "./table-felt"
 import { HistoryPanel } from "./history-panel"
+import { ReportScreen } from "./match-report"
 import { Inspector } from "./inspector"
-import type { ActionInput, LegalAction, SeatId } from "./holdem/engine"
+import type { ActionInput, SeatId } from "./holdem/engine"
 import type { BatchIdentity, DecisionWait, GameController } from "./game/controller"
 import { latestVisibleDecision, TablePresentation } from "./game/presentation"
 import type { TablePlayer, TableView } from "./game/views"
 import { matchResult } from "./match-result"
-import { actionShortcut, isAmountEditKey, needsAllInConfirmation, type ActionMenu } from "./player-input"
+import { isAmountEditKey } from "./player-input"
 import { tableLayout } from "./table-layout"
 import { animationLabel, type AnimationSpeed } from "./table-animation"
 import { defaultEffects, type EffectsConfig } from "./effects-config"
 import { useTableMotion, type TableAnchors } from "./table-replay"
 import { colors, decisionLabel, seatName } from "./table-theme"
-import { wagerPresets } from "./wager-presets"
+import { useTurnInput } from "./turn-input"
 
 export function PokerTable(props: {
   controller: GameController
@@ -33,15 +34,11 @@ export function PokerTable(props: {
   const [shown, setShown] = createSignal<TableView | null>(null)
   const [prepared, setPrepared] = createSignal<BatchIdentity | null>(null)
   const [historyOpen, setHistoryOpen] = createSignal(false)
+  const [report, setReport] = createSignal<ReturnType<GameController["getReport"]>>()
   const [inspectorOpen, setInspectorOpen] = createSignal(false)
   const [historyOffset, setHistoryOffset] = createSignal(0)
   const [potOpen, setPotOpen] = createSignal(false)
   const [potOffset, setPotOffset] = createSignal(0)
-  const [selected, setSelected] = createSignal(0)
-  const [menu, setMenu] = createSignal<ActionMenu>("actions")
-  const [presetKey, setPresetKey] = createSignal("1")
-  const [amount, setAmount] = createSignal("")
-  const [notice, setNotice] = createSignal<string | null>(null)
   const [opening, setOpening] = createSignal<{ handId: number; stacks: Map<SeatId, number> }>()
   const [matchOpening, setMatchOpening] = createSignal<ReadonlyMap<SeatId, number>>(new Map())
   const [waiting, setWaiting] = createSignal<DecisionWait | null>(null)
@@ -147,63 +144,17 @@ export function PokerTable(props: {
     const { phase, batch } = state()
     const queued = prepared()
     const showPrepared = queued && batch?.batchId === queued.batchId && batch.matchId === queued.matchId
-    return !potOpen() && (phase === "player" || showPrepared) && hand()?.actingSeat === humanSeat() ? hand()?.legalActions ?? [] : []
+    return (phase === "player" || showPrepared) && hand()?.actingSeat === humanSeat() ? hand()?.legalActions ?? [] : []
   }
   const visibleTurn = createMemo(() => {
     const current = hand()
     return current && options().length ? `${state().matchId}/${current.id}/${current.actionVersion}` : null
   })
-  const wager = () => options().find(option => "minTo" in option)
-  const actionAmount = (type: "call" | "all-in") => {
-    const option = options().find(action => action.type === type)
-    return option && "amount" in option ? option.amount : undefined
-  }
-  const allIn = () => actionAmount("all-in")
   const invested = () => shown()?.players.find(player => player.seatId === humanSeat())?.streetContribution ?? 0
-  const presets = createMemo(() => {
-    const range = wager()
-    return range ? wagerPresets(range, hand()?.pot ?? 0, actionAmount("call") ?? 0, invested(), allIn()) : []
+  const input = useTurnInput({
+    visibleTurn, options, invested, pot: () => hand()?.pot ?? 0, submit, afterRender,
+    interactive: () => state().phase === "player" && fits() && !state().confirmLobby && !viewingHistory() && !potOpen(),
   })
-  const selectedPreset = () => presets().find(preset => preset.key === presetKey())
-  const customTotal = () => {
-    const range = wager()
-    const to = /^\d+$/.test(amount()) ? Number(amount()) : NaN
-    if (range && Number.isSafeInteger(to) && to >= range.minTo && to <= range.maxTo) return to
-  }
-  const investment = () => {
-    const choice = options()[selected()]
-    const preset = selectedPreset()
-    if (menu() === "presets" && preset?.to != null && preset.add != null) return { to: preset.to, add: preset.add }
-    if (menu() === "custom") {
-      const to = customTotal()
-      return to === undefined ? undefined : { to, add: to - invested() }
-    }
-    const add = menu() === "all-in" ? allIn() : menu() === "actions" && choice && "amount" in choice ? choice.amount : undefined
-    if (add !== undefined) return { add, to: invested() + add }
-  }
-  const investmentPrompt = createMemo(() => {
-    const turn = visibleTurn()
-    const choice = investment()
-    if (turn && choice && menu() !== "actions" && state().phase === "player" && fits() && !state().confirmLobby && !viewingHistory()) {
-      return `${turn}/${menu()}/${presetKey()}/${choice.to}`
-    }
-    return null
-  })
-  let shownInvestment: string | null = null
-  createEffect(() => {
-    const prompt = investmentPrompt()
-    shownInvestment = null
-    if (prompt) afterRender(() => { shownInvestment = prompt })
-  })
-  const canConfirmAmount = () => shownInvestment !== null && shownInvestment === investmentPrompt()
-  createEffect(on(visibleTurn, () => {
-    const defaultAction = options().findIndex(({ type }) => type === "call" || type === "check")
-    setSelected(Math.max(0, defaultAction))
-    setAmount(wager() ? String(wager()!.minTo) : "")
-    setPresetKey(presets()[0]?.key ?? "5")
-    setMenu("actions")
-    setNotice(null)
-  }))
   const handId = createMemo(() => hand()?.id)
   createEffect(on(handId, () => { setHistoryOffset(0); setPotOffset(0) }))
 
@@ -214,6 +165,12 @@ export function PokerTable(props: {
     if (authoritative) return authoritative.net
     const initial = start.stacks.get(player.seatId)
     if (initial !== undefined) return player.stack - initial
+  }
+  const settledStack = () => {
+    if (state().phase !== "between-hands") return
+    const player = shown()?.players.find(row => row.seatId === humanSeat())
+    const net = player && handDelta(player)
+    if (player && net !== undefined) return { stack: player.stack, net }
   }
   const finalResult = createMemo(() => {
     const view = shown()
@@ -251,25 +208,12 @@ export function PokerTable(props: {
     const seatId = humanSeat()
     if (!current || seatId === null || current.actingSeat !== seatId || !visibleTurn()) return
     if (!controller.submitPlayer({ matchId: state().matchId, handId: current.id, actionVersion: current.actionVersion, seatId }, action)) {
-      setNotice("This action is unavailable.")
+      input.reject()
     }
   }
 
-  function chooseAction(choice: LegalAction) {
-    if ("minTo" in choice) setMenu("presets")
-    else if (needsAllInConfirmation(choice, allIn(), "amount" in choice ? choice.amount : 0)) setMenu("all-in")
-    else submit({ type: choice.type })
-  }
-
-  function chooseWager(to: number) {
-    const range = wager()
-    if (!range) return
-    if (needsAllInConfirmation(range, allIn(), to - invested())) setMenu("all-in")
-    else submit({ type: range.type, to })
-  }
-
   useKeyboard(key => {
-    if (inspectorOpen() || key.repeated || key.ctrl || key.meta) return
+    if (report() || inspectorOpen() || key.repeated || key.ctrl || key.meta) return
     const { phase, playback, confirmLobby } = state()
     if (confirmLobby) {
       key.preventDefault()
@@ -277,26 +221,23 @@ export function PokerTable(props: {
       if (key.name === "return") controller.leaveMatch()
       return
     }
-    if (fits() && phase === "player" && !viewingHistory() && !potOpen() && menu() === "custom") {
+    if (fits() && phase === "player" && !viewingHistory() && !potOpen() && input.menu() === "custom") {
       if (isAmountEditKey(key.name)) return
       key.preventDefault()
-      if (key.name === "escape") setMenu("actions")
-      if (key.name === "tab") setMenu("presets")
-      if (key.name === "return") {
-        const to = customTotal()
-        if (to !== undefined) {
-          if (canConfirmAmount()) chooseWager(to)
-        }
-        else if (wager()) setNotice(`Enter ${wager()!.minTo}–${wager()!.maxTo} chips.`)
-      }
+      input.handleKey(key.name)
       return
     }
     if (key.name === "escape") {
       key.preventDefault()
       if (potOpen()) setPotOpen(false)
       else if (fits() && viewingHistory()) setHistoryOpen(false)
-      else if (fits() && phase === "player" && menu() !== "actions") setMenu("actions")
+      else if (fits() && phase === "player" && input.menu() !== "actions") input.cancel()
       else renderer.destroy()
+      return
+    }
+    if (phase === "match-ended" && key.name === "t" && !potOpen() && !viewingHistory()) {
+      key.preventDefault()
+      setReport(controller.getReport())
       return
     }
     if (key.name === "m") {
@@ -382,41 +323,7 @@ export function PokerTable(props: {
     }
     if (!visibleTurn()) return
     key.preventDefault()
-    if (menu() === "all-in") {
-      if (key.name === "return" && allIn() !== undefined && canConfirmAmount()) submit({ type: "all-in" })
-      return
-    }
-    if (key.name === "tab" && wager()) {
-      setNotice(null)
-      setMenu("custom")
-      return
-    }
-    const offset = key.name === "left" ? -1 : key.name === "right" ? 1 : 0
-    if (menu() === "presets") {
-      const sizes = presets()
-      const preset = selectedPreset()
-      if (offset && sizes.length) {
-        const index = sizes.findIndex(item => item.key === presetKey())
-        setPresetKey(sizes[(index + offset + sizes.length) % sizes.length].key)
-      } else if (key.name === "return" && preset) {
-        if (preset.to === null) setMenu("custom")
-        else if (canConfirmAmount()) chooseWager(preset.to)
-      } else if (sizes.some(item => item.key === key.name)) {
-        setPresetKey(key.name)
-      }
-      return
-    }
-    const actions = options()
-    if (offset) {
-      setSelected(current => (current + offset + actions.length) % actions.length)
-      setNotice(null)
-    } else {
-      const choice = key.name === "return" ? actions[selected()] : actionShortcut(key.name, actions)
-      if (choice) {
-        setSelected(actions.indexOf(choice))
-        chooseAction(choice)
-      }
-    }
+    input.handleKey(key.name)
   })
 
   const history = () => (
@@ -434,7 +341,7 @@ export function PokerTable(props: {
     return `Match result · ${reason} · ${count} ${count === 1 ? "hand" : "hands"} · ${outcome}`
   }
 
-  return <Show when={inspectorOpen()} fallback={
+  return <Show when={report()} keyed fallback={<Show when={inspectorOpen()} fallback={
     <box width="100%" height="100%" paddingX={1} backgroundColor={colors.background}>
       <Show when={fits()} fallback={
         <box>
@@ -461,7 +368,7 @@ export function PokerTable(props: {
                 <box flexDirection="row" gap={2}>
                   <text fg={colors.gold} attributes={TextAttributes.BOLD}>♠ AceAce</text>
                   <Show when={arena() || wide()}>
-                    <text fg={colors.dim}>{arena() ? `${state().seats.length} SEATS · ${compact() ? "COMPACT" : "ARENA"}` : state().viewpoint.kind === "spectator" ? "WATCH" : "HEADS-UP"}</text>
+                    <text fg={colors.dim}>{arena() ? `${state().seats.length} SEATS · ${state().viewpoint.kind === "spectator" ? "WATCH" : "PLAY"}` : state().viewpoint.kind === "spectator" ? "WATCH" : "HEADS-UP"}</text>
                   </Show>
                 </box>
                 <text fg={colors.muted} wrapMode="none" truncate>
@@ -482,9 +389,9 @@ export function PokerTable(props: {
                   </Show>
                 </Show>
               </box>
-              <ActionPanel state={state()} actions={options()} selected={selected()} amount={amount()} menu={menu()}
-                presets={presets()} presetKey={presetKey()} investment={investment()} result={finalResult()} waiting={waiting()}
-                onAmount={value => { setAmount(value); setNotice(null) }} notice={notice()} status={status()} latest={latest()}
+              <ActionPanel state={state()} actions={options()} selected={input.selected()} amount={input.amount()} menu={input.menu()}
+                presets={input.presets()} presetKey={input.presetKey()} investment={input.investment()} result={finalResult()} settled={settledStack()} waiting={waiting()}
+                onAmount={input.edit} notice={input.notice()} status={status()} latest={latest()}
                 compact={dimensions().width < 75} viewingHistory={viewingHistory()} potOpen={potOpen()} animationLabel={animationLabel[props.speed]} />
             </>
           )}
@@ -495,5 +402,8 @@ export function PokerTable(props: {
     <Inspector source={controller} editor={controller} seats={state().seats}
       activeSeat={arena() ? hand()?.actingSeat ?? undefined : undefined} outSeats={shown()?.players.filter(player => player.status === "eliminated").map(player => player.seatId)}
       status={state().endReason ? "Match ended" : "Paused"} onClose={() => queueMicrotask(() => setInspectorOpen(false))} />
+  </Show>}>
+    {data => <ReportScreen live match={data.match} report={data.report} speed={props.speed}
+      effects={props.effects ?? defaultEffects} cycleSpeed={props.cycleSpeed} onBack={() => queueMicrotask(() => setReport(undefined))} />}
   </Show>
 }

@@ -44,9 +44,9 @@ export function recordingSeats(setup: ReturnType<typeof captureMatchSetup>, seat
     const { seatId, name, type } = seats[index]
     if (entry.type === "human") return { seatId, name, type }
     const { profile, model } = entry
-    if (!model) return { seatId, name, type, profileId: profile.id, provider: "local", timeoutMs: DEFAULT_TIMEOUT_MS }
+    if (!model) return { seatId, name, type, statsId: profile.statsId, profileId: profile.id, provider: "local", timeoutMs: DEFAULT_TIMEOUT_MS }
     return {
-      seatId, name, type, profileId: profile.id, provider: model.provider, connectionId: model.id, modelId: model.model,
+      seatId, name, type, statsId: profile.statsId, profileId: profile.id, provider: model.provider, connectionId: model.id, modelId: model.model,
       timeoutMs: model.timeoutMs, memory: { ...(profile.memory ?? defaultMemory) },
       decisionRationale: profile.decisionRationale === true,
       requestOptions: model.provider === "codex" ? { reasoning_effort: model.requestOptions?.reasoning_effort ?? "low" } : httpRequestParameters(model),

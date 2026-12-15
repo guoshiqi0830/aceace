@@ -3,7 +3,7 @@ import { link, open, readFile, rename, unlink } from "node:fs/promises"
 import { basename, dirname, join, resolve } from "node:path"
 import { defaultEffects, parseEffectsConfig, validateEffects, type EffectsConfig } from "./effects-config"
 import { parseMemorySettings, type MemorySettings } from "./game/memory-settings"
-import { recordingMode, type RecordingMode } from "./game/recording-types"
+import { recordingMode, validStatsId, type RecordingMode } from "./game/recording-types"
 import { object, parseModel, parseModelCatalog, parseModels, safeText, validId, type ModelConfig } from "./game/model-config"
 
 import { parseIdentity, type PlayerIdentity } from "./player-identity"
@@ -12,6 +12,7 @@ export type ModelConnection = Omit<Extract<ModelConfig, { provider: "codex" }>, 
   | Omit<Extract<ModelConfig, { provider: "openai-compatible" }>, "strategyPrompt">
 
 export interface PlayerProfile extends PlayerIdentity {
+  readonly statsId?: string
   readonly id: string
   readonly name: string
   readonly modelId: string | null
@@ -100,6 +101,7 @@ function parsePlayers(entries: unknown, models: readonly ModelConnection[], issu
   const modelIds = new Set(models.map(({ id }) => id))
   const ids = new Set([localProfile.id])
   const players: PlayerProfile[] = []
+  const statsIds = new Set<string>()
   for (const [index, entry] of entries.entries()) {
     const label = `Player entry ${index + 1}`
     if (!object(entry) || !validId(entry.id) || !safeText(entry.name)
@@ -114,8 +116,13 @@ function parsePlayers(entries: unknown, models: readonly ModelConnection[], issu
       try {
         const memory = parseMemorySettings(entry.memory)
         const identity = parseIdentity(entry)
+        const statsId = entry.statsId
+        if (statsId !== undefined) {
+          if (!validStatsId(statsId) || statsIds.has(statsId)) throw new Error("Invalid or duplicate public stats ID")
+          statsIds.add(statsId)
+        }
         ids.add(entry.id)
-        players.push({ ...identity, id: entry.id, name: entry.name.trim(), modelId: entry.modelId, strategyPrompt: entry.strategyPrompt || undefined,
+        players.push({ ...identity, ...(statsId ? { statsId } : {}), id: entry.id, name: entry.name.trim(), modelId: entry.modelId, strategyPrompt: entry.strategyPrompt || undefined,
           ...(memory ? { memory } : {}), ...(entry.decisionRationale ? { decisionRationale: true } : {}),
         })
       } catch (error) {

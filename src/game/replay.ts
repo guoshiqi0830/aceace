@@ -154,6 +154,11 @@ export class ReplayController {
     this.#queue()
   }
 
+  seekHand(handId: number) {
+    const hand = this.#hands.get(handId)
+    if (hand) this.seek(hand.position)
+  }
+
   seek(position: number) {
     if (!Number.isSafeInteger(position)) return
     this.#goto(Math.max(0, Math.min(position, this.#state.total)), false, false)

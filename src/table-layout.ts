@@ -1,14 +1,22 @@
 import type { Viewpoint } from "./game/views"
 import type { SeatId } from "./holdem/engine"
 
-export const tableFits = (width: number, height: number) => width >= 42 && height >= 18
+export const minimumTableSize = (seats: number) => seats <= 2
+  ? { width: 42, height: 18 }
+  : { width: 52, height: seats <= 4 ? 19 : 20 }
+
+export function tableFits(width: number, height: number, seats = 2) {
+  const minimum = minimumTableSize(seats)
+  return width >= minimum.width && height >= minimum.height
+}
+
 export const seatIsFeatured = (viewpoint: Viewpoint, seatId: SeatId) => viewpoint.kind === "player" && viewpoint.seatId === seatId
-export const cardWidth = (compact: boolean, featured = false) => compact ? 5 : featured ? 9 : 7
+export const cardWidth = (compact: boolean, featured = false, tall = false) =>
+  compact ? 5 : (tall ? 7 : 5) + Number(featured)
 
 export function tableLayout(width: number, height: number, seats: number): "standard" | "compact" | "too-small" {
-  if (seats <= 2) return !tableFits(width, height) ? "too-small" : height < 29 || width < 58 ? "compact" : "standard"
-  if (width >= 94 && height >= 29) return "standard"
-  return width >= 52 && height >= 19 + Number(seats > 4) ? "compact" : "too-small"
+  if (!tableFits(width, height, seats)) return "too-small"
+  return height >= 29 && width >= (seats <= 2 ? 58 : 94) ? "standard" : "compact"
 }
 
 // Indices follow engine order clockwise from the bottom center.

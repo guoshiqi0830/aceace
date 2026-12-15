@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { chipCount, chipPosition, winLevel } from "./chip-effects"
+import { dealPosition, chipCount, chipPosition, winLevel } from "./chip-effects"
 import { defaultEffects, parseEffectsConfig } from "./effects-config"
 import type { PresentationBatch } from "./game/controller"
 import { applyVisibleEvent, TablePresentation } from "./game/presentation"
@@ -207,4 +207,21 @@ test("seat actions expire when the street changes while all-in and fold retain t
   expect(seatAction(allIns, "one", "river")?.action).toEqual({ type: "raise", to: 1000 })
   expect(seatAction(allIns, "two", "river")?.action).toEqual({ type: "call" })
   expect(allIns.map(visibleActionLabel)).toEqual(["All-in Raise to 1,000", "All-in Call 990"])
+})
+
+test("dealt cards curve apart and land exactly on the seat anchors", () => {
+  const from = { x: 25, y: 12 }
+  const to = { x: 25, y: 3 }
+  for (const slot of [0, 1]) {
+    expect(dealPosition(from, to, 0, slot)).toEqual(from)
+    expect(dealPosition(from, to, 1, slot)).toEqual(to)
+  }
+  expect(dealPosition(from, to, 0.3, 0).x).toBeLessThan(dealPosition(from, to, 0.3, 1).x)
+})
+
+test("flop turns overlap without starting the last slot early", () => {
+  const frame = { effect: { kind: "board", offset: 0, cards: ["As", "Kh", "2d"] }, progress: 0.35 } as const
+  expect(animatedBoardCard(frame, 0, undefined).flip).toBeLessThan(1)
+  expect(animatedBoardCard(frame, 1, undefined).flip).toBeLessThan(0.5)
+  expect(animatedBoardCard(frame, 2, undefined).card).toBeUndefined()
 })

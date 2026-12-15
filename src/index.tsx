@@ -1,5 +1,6 @@
 import { CliRenderEvents, createCliRenderer } from "@opentui/core"
 import { render } from "@opentui/solid"
+import { loadStakes, saveStakes } from "./stakes"
 import { App } from "./app"
 import { loadConfig } from "./config"
 import type { GameController } from "./game/controller"
@@ -16,7 +17,7 @@ renderer.once(CliRenderEvents.RENDER_ERROR, ({ error }: { error: Error }) => {
 })
 
 try {
-  await render(() => <App initialConfig={config} onMatch={match => { session.active = match ?? undefined }} />, renderer)
+  await render(() => <App initialConfig={config} initialStakes={loadStakes()} onStakes={saveStakes} onMatch={match => { session.active = match ?? undefined }} />, renderer)
   await renderer.closed
 } catch (error) {
   session.active?.interrupt()

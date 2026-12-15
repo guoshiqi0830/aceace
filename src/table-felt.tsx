@@ -1,4 +1,5 @@
 import { TextAttributes } from "@opentui/core"
+import { useTerminalDimensions } from "@opentui/solid"
 import { For, Show, createMemo } from "solid-js"
 import { Card } from "./card"
 import { Seat } from "./seat"
@@ -10,6 +11,7 @@ import { animatedBoardCard, animatedPot, awardWave, isAllIn, type MotionFrame } 
 import { arenaSeating, seatIsFeatured } from "./table-layout"
 import { chips, colors, seatName } from "./table-theme"
 
+const streets = ["preflop", "flop", "turn", "river"] as const
 const slots = [0, 1, 2, 3, 4]
 
 export function TableFelt(props: {
@@ -18,7 +20,9 @@ export function TableFelt(props: {
   delta: (player: TablePlayer) => number | undefined
   thinkingSeat?: string
 }) {
+  const dimensions = useTerminalDimensions()
   const arena = () => props.view.players.length > 2
+  const tall = () => !props.compact && dimensions().height >= (arena() ? 37 : 36)
   const hand = () => props.view.hand
   const name = (seatId: string) => seatName(props.seats, seatId)
   const resultTitle = () => {
@@ -50,7 +54,7 @@ export function TableFelt(props: {
       arena={arena()} identity={props.seats.find(label => label.seatId === player(index).seatId)}
       thinking={props.thinkingSeat === player(index).seatId}
       featured={seatIsFeatured(props.viewpoint, player(index).seatId)} delta={props.delta(player(index))}
-      compact={props.compact} lower={lower} result={displayedResult()} motion={props.motion}
+      compact={props.compact} tall={tall()} lower={lower} result={displayedResult()} motion={props.motion}
       anchors={props.anchors.seats.get(player(index).seatId)!} decisions={props.decisions} />
   const rows = createMemo(() => arenaSeating(props.view.players.length))
   const compactOrder = createMemo(() => {
@@ -77,21 +81,30 @@ export function TableFelt(props: {
             </box>
           }>{arenaRow(rows()![0], false, current)}</Show>
         </Show>
-        <box alignItems="center" width="100%" gap={props.compact ? 0 : 1}>
+        <box alignItems="center" width="100%" gap={props.compact || (arena() && dimensions().height < 31) ? 0 : 1}>
           <box flexDirection="row" alignItems="center" gap={1}>
             <box ref={box => { props.anchors.deck = box }}><text fg={colors.dim}>▰</text></box>
-            <text fg={colors.muted}>
-              {current().result ? (current().result?.reason === "showdown" ? "SHOWDOWN" : "BY FOLD") : current().street.toUpperCase()}
-            </text>
+            <Show when={!props.compact && !current().result} fallback={
+              <text fg={colors.mint}>
+                {current().result ? (current().result?.reason === "showdown" ? "SHOWDOWN" : "BY FOLD") : current().street.toUpperCase()}
+              </text>
+            }>
+              <For each={streets}>{street =>
+                <text fg={current().street === street ? colors.mint : colors.dim}
+                  attributes={current().street === street ? TextAttributes.BOLD : TextAttributes.NONE}>
+                  {current().street === street ? street.toUpperCase() : street}
+                </text>
+              }</For>
+            </Show>
             <box ref={box => { props.anchors.pot = box }}>
-              <text fg={colors.gold} bg={colors.panel} attributes={TextAttributes.BOLD}>
+              <text fg={colors.blackSuit} bg={colors.gold} attributes={TextAttributes.BOLD}>
                 {` ● ${current().result ? `${chips(current().result!.pot)} AWARDED` : `${arena() ? "TOTAL " : ""}POT ${chips(animatedPot(props.motion, current().pot))}`} `}
               </text>
             </box>
           </box>
           <box flexDirection="row" gap={props.compact ? 1 : 2}>
             <For each={slots}>
-              {slot => <Card compact={props.compact} card={boardCard(slot).card} flip={boardCard(slot).flip}
+              {slot => <Card compact={props.compact} tall={tall()} card={boardCard(slot).card} flip={boardCard(slot).flip}
                 highlight={winningCard(current().board[slot])} anchor={box => { props.anchors.board[slot] = box }} />}
             </For>
           </box>
