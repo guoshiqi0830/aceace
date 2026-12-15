@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "bun src/index.tsx",
+    "benchmark": "bun src/benchmark/cli.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

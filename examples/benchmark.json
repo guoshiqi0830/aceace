@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "id": "local-demo",
+  "seed": "aceace-12",
+  "matches": 6,
+  "maxHands": 10,
+  "stack": 1000,
+  "blinds": { "small": 5, "big": 10 },
+  "concurrency": 2,
+  "maxRequests": 0,
+  "maxTokens": 0,
+  "maxOutputTokens": 512,
+  "players": [
+    { "alias": "Amber", "profileId": "local-bot", "strategyVersion": "v1" },
+    { "alias": "Blue", "profileId": "local-bot", "strategyVersion": "v1" },
+    { "alias": "Coral", "profileId": "local-bot", "strategyVersion": "v1" }
+  ]
+}

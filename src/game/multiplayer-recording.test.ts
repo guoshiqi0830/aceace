@@ -553,3 +553,40 @@ test("V2 stops before repeated, skipped or out-of-order actors and premature str
     expect((await readMatch(path)).issues[0]).toContain("Inconsistent board-revealed")
   })
 })
+
+test("V2 enforces full raises and reopens after cumulative short all-ins", async () => {
+  // Four opens to 20, dealer shoves 25, SB calls or shoves 30, BB calls.
+  for (const small of [100, 30]) await inDirectory(async root => {
+    const seats = ids.slice(0, 4).map(id => seat(id, { async decide(view) {
+      if (view.street === "preflop") {
+        const wager = view.legalActions.find(a => a.type === "raise")
+        if (wager && "minTo" in wager && (id === "four" || id === "one" || id === "two" && small === 30))
+          return { type: "raise", to: wager.minTo }
+      }
+      return passive(view)
+    } }))
+    const { final } = await settled(game(root, "public", seats, [25, small, 100, 100], 1))
+    const path = final.recording!.path!
+    const original = await readMatch(path)
+    expect(original.complete).toBe(true)
+    const turns = original.records.filter(r => r.type === "action-taken" && r.seatId === "four")
+    for (const [i, to] of [11, 35].entries()) {
+      const row = turns[i]
+      if (row.type !== "action-taken") throw new Error("Missing turn")
+      expect(row.action.type).toBe(i === 0 || small === 30 ? "raise" : "call")
+      if (i && small === 30) {
+        expect(row.action).toEqual({ type: "raise", to: 40 })
+        continue
+      }
+      const index = original.records.indexOf(row)
+      const delta = to - row.streetContribution
+      const records = [...original.records]
+      records[index] = { ...row, action: { type: "raise", to }, amount: row.amount + delta,
+        streetContribution: to, stack: row.stack - delta, pot: row.pot + delta }
+      await writeFile(join(path, "events.jsonl"), lines(records))
+      const opened = await readMatch(path)
+      expect(opened.records).toHaveLength(index)
+      expect(opened.issues[0]).toContain("Inconsistent action-taken")
+    }
+  })
+})

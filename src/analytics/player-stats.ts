@@ -71,7 +71,17 @@ export function playerStats(hands: readonly ReportHand[], seatId: string) {
       }
     }
   }
+  return playerRates({ ...stats, flops, wins, aggression, calls, threeBets, chances })
+}
+
+export type PlayerCounts = SeatStats & {
+  flops: number, wins: number, aggression: number, calls: number, threeBets: number, chances: number
+}
+
+export function playerRates(stats: PlayerCounts) {
+  const { flops, wins, aggression, calls, threeBets, chances } = stats
   return {
+    counts: stats,
     hands: stats.handsPlayed, vpip: ratio(stats.vpip, stats.handsPlayed), pfr: ratio(stats.pfr, stats.handsPlayed),
     foldToRaise: ratio(stats.foldsToRaise, stats.facingRaises), wtsd: ratio(stats.showdownCount, flops),
     wsd: ratio(wins, stats.showdownCount), threeBet: ratio(threeBets, chances),

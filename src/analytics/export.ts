@@ -3,7 +3,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import type { MatchReport } from "./match-report"
 
-function cell(value: string | number | null | undefined) {
+export function cell(value: string | number | null | undefined) {
   if (value == null) return ""
   if (typeof value === "number") return String(value)
   const safe = /^\s*[=+@-]/.test(value) ? "'" + value : value

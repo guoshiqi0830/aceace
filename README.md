@@ -101,6 +101,41 @@ bun run start
 - Decisions 统计全部实际行动。AI 按已提交的 AI 行动统计，取消后重试不重复计数。Error 包含超时、服务错误、解析失败和非法行动。P50、P95 使用最近秩法。Token 优先取服务商总量，否则用输入加输出。某项计数有缺失时该项不报部分合计，每百手按该席实际参与手数折算。
 - 赛后实时报告可以使用内存中的决策统计。Public 录像可统计决策和兜底次数、兜底率，无法恢复响应时间、具体错误和 Token。Full 也仅展示确实存在的数据。
 
+### Iteration 12 · AI Benchmark
+
+在项目根目录用 Bun 跑[离线示例](examples/benchmark.json)。示例使用三个 Local Bot、六场比赛、每场最多十手，无需凭据。第二条命令复核已完成的录像并重建汇总。
+
+```sh
+bun run benchmark examples/benchmark.json
+bun run benchmark examples/benchmark.json --resume
+```
+
+复制示例并更改 `id` 即可创建新实验。实验 JSON 的字段如下。
+
+| 字段 | 用途 |
+| --- | --- |
+| `version`、`id`、`seed` | 版本固定为 1，实验 ID 用于输出目录，非空字符串种子控制牌序与本地机器人 |
+| `matches`、`maxHands` | 场数、单场手数上限。只剩一名玩家时提前结束 |
+| `stack`、`blinds` | 每席起始筹码和大小盲，例如 `1000` 和 `{"small":5,"big":10}` |
+| `players` | 2～6 个参赛项，每项填写唯一公开别名 `alias`、本地档案 `profileId` 和公开版本标签 `strategyVersion` |
+| `concurrency` | 1～32 场并行，每场同时最多一个模型请求 |
+| `maxRequests`、`maxTokens` | 整个实验共享的 HTTP 请求数和 Token 预算，0 禁止发送，Local Bot 不占额度 |
+| `maxOutputTokens` | 单次回复的上限，覆盖连接中的 `max_tokens` 或 `max_completion_tokens` |
+
+每 N 场为一组，N 是参赛人数。每场循环换座一位，同组同一手使用相同洗牌顺序，下一组换牌序。建议场数取 N 的整数倍。淘汰和行动差异会改变实际发牌。Local Bot 的随机流按组和参赛项分开，串行与并行可复现同样的牌局。时间、录像 UUID 和外部模型输出不保证一致。公开种子可以推算底牌，分享录像时请保密实验文件和种子。
+
+**接入 HTTP 档案**时，先在 AceAce 配置中保存 OpenAI 兼容连接和玩家档案，凭据沿用环境变量。复制示例到 `.aceace/trial.json`，更改实验 ID，将一个参赛项改成例如 `{"alias":"A","profileId":"my-player","strategyVersion":"v2"}`，再设置有限预算。只有显式运行 `bun run benchmark .aceace/trial.json --allow-http` 才会向模型发送请求，可能产生费用。首版不支持 Codex CLI 和会话临时密钥，连接的 requestOptions 仅支持 temperature、top_p、seed、max_tokens 和 max_completion_tokens。版本标签只用于分组，策略来自档案。比较不同策略时分别建档。
+
+**输出**保存在 `.aceace/benchmarks/<id>/`。
+
+- `summary.json` 和 `leaderboard.csv` 按 BB/100 降序排列，同分再看净 BB。每个别名单独统计，同一档案在实验内共用 P1、P2 等代号。不同实验的代号不可直接关联。输出不写入原始档案 ID、模型名称、提示词、凭据和完整牌序。请为实验 ID、别名和版本选择不敏感的标签。
+- `matches/<uuid>/` 为每次开赛的独立 Public 录像。可用 `ACEACE_MATCHES_DIR=.aceace/benchmarks/local-demo/matches bun start` 在 History 中查看。每个通过校验的完赛结果写入 `results/<场次序号>.json`，保留原始计数和耗时样本。比率按合计分子、分母计算，BB/100 使用实际参与手数，P50/P95 从合并样本计算。缺失数据在 JSON 中为 null，在 CSV 中留空。
+- `requests` 包含中断场次的 HTTP 发送尝试，无法保证服务端已收到。`actions` 仅计入已完赛的提交动作，含兜底和本地动作。榜单 Token 统计仅对应这些动作。核对实验预算请看 `reportedTokens`、`reservedTokens` 和 `unconfirmedRequests`。
+
+**预算与恢复**。每次发送前按请求体 UTF-8 字节数加 256 和输出上限预留 Token，先持久化再发送，收到 usage 后换成报告值。额度不足、用量未知或超出预留时停止实验。未知用量保留预留额。预留可能使实验提前停止，服务商的分词、隐藏开销或超限回复也可能使实际消耗超过估算。硬性费用限制请在服务商侧设置。
+
+按 Ctrl+C 或发送 SIGTERM 可停止并落盘。用相同命令追加 `--resume`，可以调整并发、总请求和 Token 预算。恢复沿用 `state.json` 的已用额度，核对实验、档案和策略指纹，跳过已提交的场次。未提交场次从头重跑，可能再次发送请求。并发耗尽预算时会取消其他在途对局。不要删除结果或单独重置预算。异常强杀后若残留 `run.lock`，先确认其中 PID 对应的实验已退出，再移除该锁。退出码 0 表示完成，2 表示中断或预算等原因停止，1 表示运行错误。
+
 ### 本地比赛记录
 
 在 Settings 的 General 将 Recording 设为 Off、Public 或 Full，按 `F2` 保存。切换到 Full 时需按 `F` 确认，配置文件也可显式设置 `game.recording`。比赛使用开赛时的设置。牌桌显示 `REC Public`、`REC Full`、`REC Off` 或 `REC Error`，保存成功后在比赛结果区显示目录。
@@ -115,7 +150,7 @@ bun run start
 
 默认目录为 `~/.aceace/matches/<match-uuid>/`。用 `ACEACE_MATCHES_DIR` 可指定其他位置。目录下的 `metadata.json` 保存版本、开赛配置、结果及完整性状态，`events.jsonl` 按全局序号追加游戏和决策事件。新录制的 2～6 人比赛统一写入 V2。V2 保留开赛头像和颜色、盲位、参与座位、发牌顺序、分池、淘汰和引擎排名。既有 V1 双人日志可直接读取和回放，缺少的身份字段使用稳定默认头像，原始文件保持原样。Public 省略私有决策事件，序号允许有间隔。终局类型有筹码归零、手数上限领先、手数上限平局、主动中止和异常中断。
 
-Public 在比赛中异步分批写入。Full 在结束或正常退出时才将私有内容写入磁盘。最终写入会同步日志并原子替换元数据。进程被强制终止时，Public 可能损失未完成的批次或未同步的尾部，Full 可能没有产生任何文件。写入失败会停止该场的录制，牌局可以继续。`readMatch` 校验字段白名单、比赛身份、事件顺序、座位、牌面、筹码转移和结算，以及 Full 的请求与策略版本关联。遇到坏事件时保留此前的有效前缀。相同 Schema 版本的旧记录缺少可选字段时按未知处理。分池和奇数筹码分配依据记录的实际投入核对，完整公开牌面的最佳五张由程序重新计算。校验覆盖格式和已记录状态的一致性，无法认证文件来源，也无法证明所有下注都符合完整的扑克规则。以下命令只打印状态和事件数。
+Public 在比赛中异步分批写入。Full 在结束或正常退出时才将私有内容写入磁盘。最终写入会同步日志并原子替换元数据。进程被强制终止时，Public 可能损失未完成的批次或未同步的尾部，Full 可能没有产生任何文件。写入失败会停止该场的录制，牌局可以继续。`readMatch` 校验字段白名单、比赛身份、事件顺序、座位、牌面、筹码转移和结算，以及 Full 的请求与策略版本关联。V2 和引擎共用加注范围计算，检查最小加注、短码全下及累计加注是否重新开放加注权。遇到坏事件时保留此前的有效前缀。相同 Schema 版本的旧记录缺少可选字段时按未知处理。分池和奇数筹码分配依据记录的实际投入核对，完整公开牌面的最佳五张由程序重新计算。校验覆盖格式和已记录状态的一致性，无法认证文件来源，也无法证明所有下注都符合完整的扑克规则。以下命令只打印状态和事件数。
 
 ```sh
 bun -e 'import { readMatch } from "./src/game/match-reader"; const m = await readMatch(process.argv[1]); console.log(m.status, m.records.length, m.issues)' -- "$HOME/.aceace/matches/<match-uuid>"

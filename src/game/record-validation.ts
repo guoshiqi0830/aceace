@@ -1,5 +1,5 @@
 import { bestFive, compareHands, evaluateFive, standardDeck, type Card } from "../holdem/cards"
-import { chipsToCall, nextBettingStep, priceToMatch, rankStacks, wagerType, type Action, type SeatStatus, type Street } from "../holdem/engine"
+import { chipsToCall, nextBettingStep, priceToMatch, rankStacks, wagerRange, wagerType, type Action, type SeatStatus, type Street } from "../holdem/engine"
 import { partitionPots, splitPot } from "../holdem/pots"
 import { parseIdentity } from "../player-identity"
 import { publicSeat } from "./record-projection"
@@ -258,6 +258,7 @@ interface HandLedger {
   bigBlind?: string
   starting: ReadonlyMap<string, number>
   statuses: Map<string, SeatStatus>
+  lastFullRaise: number
   streetBet: number
   toCall?: number
   refunded?: boolean
@@ -336,7 +337,7 @@ export class MatchValidator {
           .find(seat => participants.includes(seat))
         if (hand ? (participants.length === 2 ? big : record.dealerSeat) !== clockwiseFrom : record.dealerSeat !== participants[0]) return false
       } else if (hand?.dealer === record.dealerSeat || participants.length !== 2) return false
-      this.#hand = { id: record.handId, dealer: record.dealerSeat, street: "preflop", streetBet: config.blinds.big, pot: 0, posted: 0, board: [],
+      this.#hand = { id: record.handId, dealer: record.dealerSeat, street: "preflop", streetBet: config.blinds.big, lastFullRaise: config.blinds.big, pot: 0, posted: 0, board: [],
         participants, smallBlind: record.smallBlindSeat, bigBlind: record.bigBlindSeat,
         starting: new Map(this.#balances),
         statuses: new Map([...this.#balances].map(([id, stack]) => [id, stack > 0 ? "active" : "eliminated"])),
@@ -404,6 +405,7 @@ export class MatchValidator {
         hand.board.push(...record.cards)
         hand.street = record.street
         hand.streetBet = 0
+        hand.lastFullRaise = config.blinds.big
         hand.boardSinceAction = true
         hand.invested.clear()
         hand.actedAt.clear()
@@ -461,12 +463,16 @@ export class MatchValidator {
 
   #nextBettingStep(hand: HandLedger) {
     const after = hand.lastActor ?? (hand.street === "preflop" ? hand.bigBlind! : hand.dealer)
-    const seats = hand.participants.map(id => ({
+    return nextBettingStep(this.#bettingSeats(hand), hand.participants.indexOf(after), hand.streetBet, hand.street)
+  }
+
+  #bettingSeats(hand: HandLedger) {
+    return hand.participants.map(id => ({
+      stack: this.#balances.get(id)!,
       status: hand.statuses.get(id)!,
       streetContribution: hand.invested.get(id) ?? 0,
       actedAt: hand.actedAt.get(id) ?? null,
     }))
-    return nextBettingStep(seats, hand.participants.indexOf(after), hand.streetBet, hand.street)
   }
 
   #callAmount(hand: HandLedger, seatId: string): number {
@@ -518,6 +524,10 @@ export class MatchValidator {
       : Math.max(0, ...[...hand.invested].filter(([id]) => id !== record.seatId).map(([, amount]) => amount))
     const call = this.#v2 ? hand.toCall! : Math.max(0, bet - own)
     const { action: play } = record
+    if (this.#v2 && "to" in play) {
+      const range = wagerRange(this.#bettingSeats(hand), hand.participants.indexOf(record.seatId), bet, hand.lastFullRaise)
+      if (!range || play.type !== range.type || play.to < range.minTo || play.to > range.maxTo) return false
+    }
     const amount = "to" in play ? play.to - own : play.type === "call" ? Math.min(call, balance) : 0
     if (amount !== record.amount || "to" in play && (amount <= 0 || play.to !== record.streetContribution
       || play.type !== wagerType(bet, play.to))
@@ -533,7 +543,10 @@ export class MatchValidator {
     }
     if (this.#v2 && record.source === "fallback" && play.type !== (call > 0 ? "fold" : "check")) return false
     if (!this.#movement(hand, record, false, play.type === "fold")) return false
-    if ("to" in play) hand.streetBet = play.to
+    if ("to" in play) {
+      hand.lastFullRaise = Math.max(hand.lastFullRaise, play.to - bet)
+      hand.streetBet = play.to
+    }
     hand.lastActor = record.seatId
     hand.actedAt.set(record.seatId, hand.streetBet)
     this.#commit = undefined
