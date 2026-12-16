@@ -1,5 +1,6 @@
 import { TextAttributes } from "@opentui/core"
 import { For } from "solid-js"
+import type { Analysis } from "./analytics/equity"
 import type { SeatLabel } from "./game/controller"
 import type { PotView, TableView } from "./game/views"
 import { avatarGlyph } from "./player-identity"
@@ -78,4 +79,24 @@ export function arenaRankingRows(view: TableView, seats: readonly SeatLabel[], i
     const out = view.players.find(player => player.seatId === seatId)?.status === "eliminated"
     return `#${rank}  ${avatar} ${seatName(seats, seatId)} [${seatId}] · ${chips(stack)} (${signedChips(net)})${out ? " · OUT" : ""}`
   })
+}
+
+export function equityRows(analysis: Analysis | "loading", seats: readonly SeatLabel[]) {
+  if (analysis === "loading") return ["Sampling possible deals…"]
+  if ("unavailable" in analysis) return ["Equity & pot odds unavailable", analysis.unavailable]
+  const { shares, odds, method, samples } = analysis
+  const percent = (share: number) => (share * 100).toFixed(1) + "%"
+  const label = (id: string) => seatName(seats, id) + " [" + id + "]"
+  return [
+    method === "uniform" ? "All hands hidden · 0 samples (symmetry)"
+      : method === "exact" ? "Exact showdown · 1 outcome" : "Monte Carlo · " + chips(samples) + " samples",
+    ...shares.map(row => percent(row.share).padStart(6) + "  " + label(row.seatId)),
+    ...(odds ? [
+      "Pot odds · " + label(odds.seatId),
+      "Pot " + chips(odds.pot) + " · Call " + chips(odds.call),
+      "Break-even equity " + percent(odds.required),
+    ] : ["Pot odds · No call pending"]),
+    "Unknown cards uniform · Ties split",
+    "No further betting or folds",
+  ]
 }

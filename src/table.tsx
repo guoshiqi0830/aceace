@@ -1,4 +1,5 @@
-import { CliRenderEvents, TextAttributes, type CliRendererFrameEvent } from "@opentui/core"
+import { afterRender as onRendered } from "./after-render"
+import { TextAttributes } from "@opentui/core"
 import { onResize, useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid"
 import { Show, batch, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { ActionPanel, actionPanelHeight } from "./action-panel"
@@ -118,17 +119,7 @@ export function PokerTable(props: {
     onCleanup(() => clearInterval(timer))
   }))
 
-  function afterRender(complete: () => void) {
-    const inFlightFrame = renderer.frameId
-    const onFrame = ({ frameId }: CliRendererFrameEvent) => {
-      if (frameId <= inFlightFrame) return
-      renderer.off(CliRenderEvents.FRAME, onFrame)
-      complete()
-    }
-    renderer.on(CliRenderEvents.FRAME, onFrame)
-    onCleanup(() => renderer.off(CliRenderEvents.FRAME, onFrame))
-    renderer.requestRender()
-  }
+  const afterRender = (complete: () => void) => onRendered(renderer, complete)
 
   createEffect(() => {
     const identity = prepared()

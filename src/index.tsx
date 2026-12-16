@@ -1,6 +1,7 @@
 import { CliRenderEvents, createCliRenderer } from "@opentui/core"
 import { render } from "@opentui/solid"
 import { loadStakes, saveStakes } from "./stakes"
+import { stopLabRuns } from "./benchmark/session"
 import { App } from "./app"
 import { loadConfig } from "./config"
 import type { GameController } from "./game/controller"
@@ -25,6 +26,7 @@ try {
 } finally {
   renderer.destroy()
   session.active?.exit()
+  await stopLabRuns()
   await flushPendingRecordings()
 }
 if (renderError) throw renderError

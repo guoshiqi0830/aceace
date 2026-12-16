@@ -15,6 +15,7 @@ function reported(usage?: TokenUsage) {
 // All workers share this synchronous gate. Persist before dispatch so a crash
 // can leave an overcharge, but cannot release an outstanding reservation.
 export class Budget {
+  checkpointFailed = false
   readonly pending = new Set<Promise<unknown>>()
   constructor(readonly limits: Experiment, readonly usage: Usage[], readonly save: () => void, readonly stop: AbortController) {}
 
@@ -47,7 +48,11 @@ export class Budget {
 
   #checkpoint() {
     try { this.save() }
-    catch (error) { this.stop.abort("checkpoint-error"); throw error }
+    catch (error) {
+      this.checkpointFailed = true
+      this.stop.abort("checkpoint-error")
+      throw error
+    }
   }
 
   wrap(agent: OpenAICompatibleAgent, index: number): PlayerAgent {

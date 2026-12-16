@@ -4,6 +4,8 @@ import { object, validId } from "../game/model-config"
 import { CredentialStore } from "../game/credentials"
 import { OpenAICompatibleAgent } from "../game/openai-agent"
 
+export { random } from "../random"
+
 export interface Experiment {
   version: 1
   id: string
@@ -19,7 +21,7 @@ export interface Experiment {
   players: { alias: string, profileId: string, strategyVersion: string }[]
 }
 
-const label = (x: unknown) => validId(x) && x.length <= 24
+export const label = (x: unknown): x is string => validId(x) && x.length <= 24
 const integer = (x: unknown, min = 1): x is number => typeof x === "number" && Number.isSafeInteger(x) && x >= min
 export function validate(value: unknown): asserts value is Experiment {
   if (!object(value) || value.version !== 1 || !label(value.id) || typeof value.seed !== "string" || !value.seed
@@ -33,17 +35,23 @@ export function validate(value: unknown): asserts value is Experiment {
     || new Set(value.players.map(p => p.alias)).size !== value.players.length) throw Error("Invalid benchmark experiment")
 }
 
+// Fingerprint and persist the same allowlisted settings. Resolve credentials and strategies afresh.
+export function storedSetup(input: Experiment): Experiment {
+  validate(input)
+  const { id, seed, matches, maxHands, stack, blinds, concurrency, maxRequests, maxTokens, maxOutputTokens, players } = input
+  return {
+    version: 1, id, seed, matches, maxHands, stack, blinds: { small: blinds.small, big: blinds.big },
+    concurrency, maxRequests, maxTokens, maxOutputTokens,
+    players: players.map(({ alias, profileId, strategyVersion }) => ({ alias, profileId, strategyVersion })),
+  }
+}
+
 export const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex")
 
-// Separate streams make each deck independent of bot decisions and worker scheduling.
-export function random(...key: (string | number)[]) {
-  let state = parseInt(digest(key).slice(0, 8), 16)
-  return () => {
-    state = (state + 0x6D2B79F5) | 0
-    let t = Math.imul(state ^ state >>> 15, 1 | state)
-    t ^= t + Math.imul(t ^ t >>> 7, 61 | t)
-    return ((t ^ t >>> 14) >>> 0) / 2 ** 32
-  }
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical)
+  if (!object(value)) return value
+  return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]))
 }
 
 export function prepare(experiment: Experiment, config: GameConfig, allowHttp: boolean) {
@@ -68,5 +76,13 @@ export function prepare(experiment: Experiment, config: GameConfig, allowHttp: b
     }, credentials.resolve(model))
     return { identity, profile, model, agent }
   })
-  return { entries, fingerprint: digest([fixed, entries.map(({ profile, model }) => [profile, model])]) }
+  const bindings = entries.map(({ profile, model }) => [profile, model])
+  const fingerprint = digest(canonical([fixed, bindings]))
+  // v1 stored only the order-sensitive hash. Keep its original checksum namespace.
+  const { small, big } = fixed.blinds
+  const legacy = [digest([fixed, bindings])]
+  if (Object.keys(fixed.blinds).length === 2) {
+    for (const blinds of [{ small, big }, { big, small }]) legacy.push(digest([{ ...fixed, blinds }, bindings]))
+  }
+  return { entries, fingerprint, legacy }
 }

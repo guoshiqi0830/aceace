@@ -1,5 +1,7 @@
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { outcome } from "./outcome"
+import { mkdirSync, readdirSync } from "node:fs"
+import { acquireLock, atomic, manifestHash, readResults, readState, validateSeats } from "./checkpoint"
+import { dirname, join } from "node:path"
 import { defaultConfig, type GameConfig } from "../config"
 import { LocalBot } from "../game/bot"
 import { GameController, type SeatController } from "../game/controller"
@@ -7,18 +9,8 @@ import { readMatch } from "../game/match-reader"
 import { defaultMemory } from "../game/memory-settings"
 import { HoldemEngine } from "../holdem/engine"
 import { Budget, emptyUsage, type Usage } from "./budget"
-import { digest, prepare, random, type Experiment } from "./experiment"
+import { digest, prepare, random, storedSetup, type Experiment } from "./experiment"
 import { csv, leaderboard, type Result } from "./summary"
-
-function atomic(path: string, data: string) {
-  const tmp = path + "." + crypto.randomUUID()
-  const fd = openSync(tmp, "wx", 0o600)
-  try {
-    writeFileSync(fd, data)
-    fsyncSync(fd)
-  } finally { closeSync(fd) }
-  renameSync(tmp, path)
-}
 
 type Entries = ReturnType<typeof prepare>["entries"]
 
@@ -63,13 +55,19 @@ async function play(directory: string, index: number, entries: Entries, budget: 
     await controller.flushRecording()
     const path = controller.getState().recording?.path
     const report = controller.getReport()?.report
-    if (!report || !path || (await readMatch(path)).status !== "completed") throw Error("Benchmark recording failed verification")
-    return {
+    const recording = path && await readMatch(path)
+    if (!report || !recording || recording.status !== "completed" || recording.metadata.matchId !== report.matchId)
+      throw Error("Benchmark recording failed verification")
+    // Ranking order varies. The projected roster preserves physical seat order even after redaction.
+    const roster = recording.metadata.config.seats
+    const result = {
       index, matchId: report.matchId, hands: report.count,
       players: report.players.map(({ seatId, netBB, counts, ai }) => ({
-        entry: order[seats.findIndex(s => s.seatId === seatId)], seatId, netBB, counts, ai: ai!.counts,
+        entry: order[roster.findIndex(s => s.seatId === seatId)], seatId, netBB, counts, ai: ai!.counts,
       })),
     }
+    validateSeats(result, roster, entries.length)
+    return result
   } finally {
     signal.removeEventListener("abort", cancel)
     unsubscribe()
@@ -78,7 +76,16 @@ async function play(directory: string, index: number, entries: Entries, budget: 
   }
 }
 
+export interface Progress {
+  completed: number
+  requests: number
+  tokens: number
+  reserved: number
+}
+
 interface Options {
+  persistSetup?: boolean
+  onProgress?: (progress: Progress) => void
   config?: GameConfig
   allowHttp?: boolean
   resume?: boolean
@@ -87,50 +94,57 @@ interface Options {
 }
 
 export async function runBenchmark(experiment: Experiment, root: string, options: Options = {}) {
-  const { entries, fingerprint } = prepare(experiment, options.config ?? defaultConfig, options.allowHttp === true)
-  mkdirSync(root, { recursive: true, mode: 0o700 })
-  const lock = join(root, "run.lock")
-  try { writeFileSync(lock, String(process.pid), { flag: "wx", mode: 0o600 }) }
-  catch { throw Error("Cannot acquire run.lock. Check for an active benchmark before removing a stale lock.") }
+  options.signal?.throwIfAborted()
+  if (options.persistSetup) experiment = storedSetup(experiment)
+  const { entries, legacy, fingerprint } = prepare(experiment, options.config ?? defaultConfig, options.allowHttp === true)
+  const roster = entries.map(e => e.identity)
+  const manifest = manifestHash(experiment.id, experiment.matches, roster)
+  let resultKey = fingerprint
+  if (!options.resume) {
+    if (options.persistSetup) {
+      mkdirSync(dirname(root), { recursive: true, mode: 0o700 })
+      mkdirSync(root, { mode: 0o700 })
+    } else mkdirSync(root, { recursive: true, mode: 0o700 })
+  }
+  const release = acquireLock(root)
   const stop = new AbortController()
   const cancel = () => stop.abort("interrupted")
   options.signal?.addEventListener("abort", cancel)
-  if (options.signal?.aborted) cancel()
   try {
     const statePath = join(root, "state.json")
     const directory = join(root, "matches")
     const results = join(root, "results")
     let usage = entries.map(emptyUsage)
+    let count = 0
+    const progress = () => options.onProgress?.({
+      completed: count, requests: usage.reduce((n, u) => n + u.requests, 0),
+      tokens: usage.reduce((n, u) => n + u.tokens, 0), reserved: usage.reduce((n, u) => n + u.reservedTokens, 0),
+    })
     const save = () => {
-      const state = { fingerprint, usage }
+      const state = { fingerprint, manifest, planned: experiment.matches, usage, ...(resultKey === fingerprint ? {} : { resultKey }) }
       atomic(statePath, JSON.stringify({ ...state, checksum: digest(state) }))
+      progress()
     }
     if (options.resume) {
-      const state = JSON.parse(readFileSync(statePath, "utf8"))
-      if (state.fingerprint !== fingerprint || state.checksum !== digest({ fingerprint, usage: state.usage }))
+      const state = readState(statePath)
+      if (state.fingerprint !== fingerprint && !legacy.includes(state.fingerprint))
         throw Error("Experiment changed or checkpoint damaged")
+      if (state.manifest !== undefined && state.manifest !== manifest) throw Error("Experiment identity changed")
+      resultKey = state.resultKey ?? state.fingerprint
+      if (state.usage.length !== entries.length) throw Error("Invalid budget checkpoint")
       usage = state.usage as Usage[]
     } else {
       if (readdirSync(root).some(name => name !== "run.lock")) throw Error("Use --resume or an empty output directory")
       mkdirSync(results, { mode: 0o700 })
-      save()
     }
     const file = (i: number) => join(results, i + ".json")
-    const matches: Result[] = []
-    const ids = new Set<string>()
-    const completed = new Set<number>()
-    for (const name of readdirSync(results)) {
-      if (!name.endsWith(".json")) continue
-      const { result, checksum } = JSON.parse(readFileSync(join(results, name), "utf8"))
-      if (name !== result.index + ".json" || checksum !== digest([fingerprint, result]) || ids.has(result.matchId))
-        throw Error("Invalid match checkpoint")
-      const recording = await readMatch(join(directory, result.matchId))
-      if (recording.status !== "completed" || recording.metadata.completedHands !== result.hands)
-        throw Error("Damaged recording for saved result")
-      completed.add(result.index)
-      ids.add(result.matchId)
-      matches.push(result)
-    }
+    const matches: Result[] = options.resume ? await readResults(root, experiment.matches, roster, resultKey, options.signal) : []
+    options.signal?.throwIfAborted()
+    count = matches.length
+    if (options.persistSetup) atomic(join(root, "experiment.json"), JSON.stringify(experiment, null, 2))
+    const completed = new Set(matches.map(m => m.index))
+    // Upgrade a verified legacy run without rewriting its individual result files.
+    save()
     let next = 0
     const budget = new Budget(experiment, usage, save, stop)
     const worker = async () => {
@@ -139,9 +153,11 @@ export async function runBenchmark(experiment: Experiment, root: string, options
         if (completed.has(index)) continue
         const result = await play(directory, index, entries, budget)
         if (!result) break
-        atomic(file(index), JSON.stringify({ result, checksum: digest([fingerprint, result]) }))
+        atomic(file(index), JSON.stringify({ result, checksum: digest([resultKey, result]) }))
         matches.push(result)
-        options.onComplete?.(matches.length)
+        count = matches.length
+        progress()
+        options.onComplete?.(count)
       }
     }
     const workers = Array.from({ length: Math.min(experiment.matches, experiment.concurrency) },
@@ -150,10 +166,11 @@ export async function runBenchmark(experiment: Experiment, root: string, options
     await Promise.allSettled(budget.pending)
     const failure = outcomes.find(o => o.status === "rejected")
     if (failure) throw failure.reason
+    if (budget.checkpointFailed) throw Error("Failed to persist request budget")
     matches.sort((a, b) => a.index - b.index)
-    const players = leaderboard(matches, entries.map(e => e.identity), usage)
+    const players = leaderboard(matches, roster, usage)
     const summary = {
-      id: experiment.id, status: stop.signal.reason ?? "complete",
+      id: experiment.id, status: outcome(matches.length, experiment.matches, stop.signal.reason).status,
       completed: matches.length, planned: experiment.matches, hands: matches.reduce((n, m) => n + m.hands, 0),
       requests: usage.reduce((n, u) => n + u.requests, 0), actions: players.reduce((n, p) => n + p.actions, 0),
       reportedTokens: usage.reduce((n, u) => n + u.tokens, 0),
@@ -167,6 +184,6 @@ export async function runBenchmark(experiment: Experiment, root: string, options
     return summary
   } finally {
     options.signal?.removeEventListener("abort", cancel)
-    unlinkSync(lock)
+    release()
   }
 }

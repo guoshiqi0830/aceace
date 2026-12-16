@@ -14,7 +14,7 @@ import { chips, colors } from "./table-theme"
 
 const menu = [
   { id: "human", label: "Play" }, { id: "spectator", label: "Watch" },
-  { id: "history", label: "History" }, { id: "settings", label: "Settings" }, { id: "quit", label: "Quit" },
+  { id: "history", label: "History" }, { id: "settings", label: "Settings" }, { id: "lab", label: "Lab" }, { id: "quit", label: "Quit" },
 ] as const
 
 const description = {
@@ -22,6 +22,7 @@ const description = {
   spectator: "Watch the bots play each other.",
   history: "Review a match or replay a hand.",
   settings: "Edit players, models and effects.",
+  lab: "Browse experiments and compare runs.",
   quit: "Close AceAce and return to the terminal.",
 }
 
@@ -58,6 +59,7 @@ export function Lobby(props: {
   cycleSpeed: () => void
   openSettings: () => void
   openHistory: () => void
+  openLab: () => void
   start: (selection: MatchSelection) => string | undefined
 }) {
   const renderer = useRenderer()
@@ -222,6 +224,7 @@ export function Lobby(props: {
     key.preventDefault()
     const selectedMode = page()
     if (selectedMode === "settings") return props.openSettings()
+    if (selectedMode === "lab") return props.openLab()
     if (selectedMode === "history") return props.openHistory()
     if (selectedMode === "quit") { renderer.destroy(); return }
     if (sizeWarning()) return

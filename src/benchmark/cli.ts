@@ -1,3 +1,5 @@
+import { outcome, wasCancelled } from "./outcome"
+import { benchmarkDirectory } from "./saved"
 import { join } from "node:path"
 import { loadConfig } from "../config"
 import { validate } from "./experiment"
@@ -12,7 +14,7 @@ try {
     throw Error("Usage: bun run benchmark experiment.json [--resume] [--allow-http]")
   const experiment: unknown = await Bun.file(path).json()
   validate(experiment)
-  const root = join(".aceace", "benchmarks", experiment.id)
+  const root = join(benchmarkDirectory(), experiment.id)
   const result = await runBenchmark(experiment, root, {
     config: (await loadConfig()).data, allowHttp: flags.includes("--allow-http"),
     resume: flags.includes("--resume"), signal: stop.signal,
@@ -24,8 +26,9 @@ try {
     "BB/100": p.bb100?.toFixed(2) ?? "—", VPIP: percent(p.vpip), PFR: percent(p.pfr), fallbacks: p.fallbacks,
   })))
   console.log(result.reportedTokens, "reported tokens,", result.reservedTokens, "reserved for", result.unconfirmedRequests, "unconfirmed requests")
-  if (result.status !== "complete") process.exitCode = 2
+  process.exitCode = outcome(result.completed, result.planned, result.status).exitCode
 } catch (error) {
-  console.error(error instanceof Error && error.constructor === Error ? error.message : "Check experiment JSON, credentials and output directory")
-  process.exitCode = 1
+  const cancelled = wasCancelled(error, stop.signal)
+  console.error(cancelled ? "Cancelled before play" : error instanceof Error && error.constructor === Error ? error.message : "Check experiment JSON, credentials and output directory")
+  process.exitCode = cancelled ? 2 : 1
 }

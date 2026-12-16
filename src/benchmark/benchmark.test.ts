@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test"
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { defaultConfig, type GameConfig } from "../config"
@@ -8,8 +8,9 @@ import { decisionRates } from "../analytics/decision-stats"
 import { emptySeatStats } from "../analytics/player-stats"
 import { emptyUsage } from "./budget"
 import { leaderboard } from "./summary"
+import { runLab } from "./lab"
 import { runBenchmark } from "./runner"
-import { type Experiment, validate } from "./experiment"
+import { digest, type Experiment, validate } from "./experiment"
 import example from "../../examples/benchmark.json"
 
 const sample: Experiment = { ...example, version: 1, maxHands: 2 }
@@ -84,6 +85,15 @@ test("loopback HTTP gates dispatch, keeps spent budget on resume and hides priva
       players: sample.players.slice(0, 2).map((p, i) => ({ ...p, profileId: "profile-private", strategyVersion: "v" + i })) }
     const options = { config, allowHttp: true }
     await expect(runBenchmark(spec, root, { config })).rejects.toThrow("allow-http")
+    const cancel = new AbortController()
+    await expect(runBenchmark(spec, join(root, "checkpoint-failure"), {
+      ...options, signal: cancel.signal, onProgress(p) {
+        if (!p.requests) return
+        cancel.abort()
+        throw Error("Failed checkpoint callback")
+      },
+    })).rejects.toThrow("Failed to persist request budget")
+    expect(calls).toBe(0)
     const denied = await runBenchmark({ ...spec, maxTokens: 1 }, join(root, "denied"), options)
     expect(denied).toMatchObject({ status: "token-limit", completed: 0, requests: 0, actions: 0 })
     expect(calls).toBe(0)
@@ -98,6 +108,9 @@ test("loopback HTTP gates dispatch, keeps spent budget on resume and hides priva
     expect(resumed.usage.reduce((n, u) => n + u.tokens, 0)).toBe(156)
     const modified = { ...spec, maxHands: 2, players: spec.players.map(p => ({ ...p, strategyVersion: "v9" })) }
     await expect(runBenchmark(modified, path, { ...options, resume: true })).rejects.toThrow("changed")
+    const comparison = await runLab(path, "Amber", "Blue")
+    expect(comparison.completeGroups).toBe(3)
+    expect(JSON.stringify(comparison)).not.toMatch(/-private|127\.0\.0\.1|aceace-12/)
     expect(calls).toBe(13)
     expect(peak).toBe(2)
     for (const file of new Bun.Glob("**/*").scanSync({ cwd: root, onlyFiles: true })) {
@@ -135,4 +148,165 @@ test("interrupt during HTTP keeps reservation, flushes a partial journal and rel
     const retry = await runBenchmark(spec, root, { config, allowHttp: true, resume: true })
     expect(retry).toMatchObject({ status: "request-limit", requests: 1, reservedTokens: result.reservedTokens })
   } finally { server.stop(true) }
+}))
+
+test("redacted seat IDs keep their rotation and invalid legacy entries fail before aggregation", () => temporary(async root => {
+  const config: GameConfig = { ...defaultConfig,
+    models: [{ provider: "openai-compatible", id: "m", model: "mock", name: "Model",
+      baseUrl: "http://127.0.0.1:1", apiKeyEnv: "ACEACE_TEST_SEAT_KEY", timeoutMs: 2000 }],
+    players: [{ id: "redacted", modelId: "m", name: "Test" }],
+  }
+  const spec = { ...sample, matches: 2, maxHands: 1, stack: 1,
+    players: sample.players.slice(0, 2).map(p => ({ ...p, profileId: "redacted" })) }
+  const options = { config, allowHttp: true }
+  const previous = process.env.ACEACE_TEST_SEAT_KEY
+  process.env.ACEACE_TEST_SEAT_KEY = "s1"
+  try {
+    const result = await runBenchmark(spec, root, options)
+    expect(result).toMatchObject({ completed: 2, requests: 0, actions: 0 })
+    expect(result.players.map(p => p.hands)).toEqual([2, 2])
+    for (const m of result.matches) {
+      const match = await readMatch(join(root, "matches", m.matchId))
+      expect(match.metadata.config.seats[0].seatId).not.toBe("s1")
+      const file = readFileSync(join(root, "results", m.index + ".json"), "utf8")
+      expect(file).not.toContain('"s1"')
+      expect(JSON.parse(file).result.players).toContainEqual(expect.objectContaining({
+        entry: m.index, seatId: match.metadata.config.seats[0].seatId,
+      }))
+    }
+    const resume = () => runBenchmark(spec, root, { ...options, resume: true })
+    expect(await resume()).toEqual(result)
+    expect((await runLab(root, "Amber", "Blue")).completeGroups).toBe(1)
+    const file = join(root, "results/0.json")
+    const broken = JSON.parse(readFileSync(file, "utf8"))
+    delete broken.result.players[0].entry
+    broken.checksum = digest([JSON.parse(readFileSync(join(root, "state.json"), "utf8")).fingerprint, broken.result])
+    writeFileSync(file, JSON.stringify(broken))
+    await expect(resume()).rejects.toThrow("Invalid seat mapping")
+  } finally {
+    if (previous === undefined) delete process.env.ACEACE_TEST_SEAT_KEY
+    else process.env.ACEACE_TEST_SEAT_KEY = previous
+  }
+}))
+
+test("resume ignores nested object key order but preserves player order and stakes", () => temporary(async root => {
+  const spec = { ...sample, matches: 1 }
+  const first = await runBenchmark(spec, root)
+  const reversed = { ...spec, blinds: { big: 10, small: 5 },
+    players: spec.players.map(({ alias, profileId, strategyVersion }) => ({ strategyVersion, profileId, alias })) }
+  expect(await runBenchmark(reversed, root, { resume: true })).toEqual(first)
+  for (const patch of [{ players: spec.players.slice().reverse() }, { blinds: { big: 12, small: 5 } }])
+    await expect(runBenchmark({ ...spec, ...patch }, root, { resume: true })).rejects.toThrow("changed")
+}))
+
+test("legacy fingerprint and result checksums survive swapped blind keys", () => temporary(async root => {
+  const spec = { ...sample, matches: 1 }
+  const first = await runBenchmark(spec, root)
+  const { maxRequests, maxTokens, concurrency, ...fixed } = spec
+  const fingerprint = digest([fixed, spec.players.map(() => [{ id: "local-bot", name: "Local Bot", modelId: null }, undefined])])
+  const path = join(root, "state.json")
+  const state = { fingerprint, usage: JSON.parse(readFileSync(path, "utf8")).usage }
+  writeFileSync(path, JSON.stringify({ ...state, checksum: digest(state) }))
+  const file = join(root, "results/0.json")
+  const { result } = JSON.parse(readFileSync(file, "utf8"))
+  writeFileSync(file, JSON.stringify({ result, checksum: digest([fingerprint, result]) }))
+  const legacyLab = await runLab(root, "Amber", "Blue")
+  expect(legacyLab.completed).toBe(1)
+  expect(await runBenchmark({ ...spec, blinds: { big: 10, small: 5 } }, root, { resume: true })).toEqual(first)
+  expect(await runLab(root, "Amber", "Blue")).toEqual(legacyLab)
+  const players = spec.players.map(({ alias, profileId, strategyVersion }) => ({ profileId, strategyVersion, alias }))
+  expect(await runBenchmark({ ...spec, players }, root, { resume: true })).toEqual(first)
+}))
+
+test("cancel before or during resume validation preserves completed files and releases only the acquired lock", () => temporary(async root => {
+  const spec = { ...sample, matches: 31, maxHands: 1 }
+  await runBenchmark(spec, root)
+  const files = () => ["state.json", "summary.json", "leaderboard.csv"].map(name => readFileSync(join(root, name), "utf8"))
+  const before = files()
+  for (const early of [true, false]) {
+    const stop = new AbortController()
+    if (early) stop.abort()
+    const task = runBenchmark(spec, root, { signal: stop.signal, resume: true })
+    if (!early) {
+      expect(readdirSync(root)).toContain("run.lock")
+      queueMicrotask(() => stop.abort())
+    }
+    await expect(task).rejects.toMatchObject({ name: "AbortError" })
+    expect(files()).toEqual(before)
+    expect(readdirSync(root)).not.toContain("run.lock")
+  }
+  writeFileSync(join(root, "run.lock"), "other")
+  await expect(runBenchmark(spec, root, { resume: true })).rejects.toThrow("run.lock")
+  expect(readFileSync(join(root, "run.lock"), "utf8")).toBe("other")
+}))
+
+test("saved identities exclude usage and forged budget fields cannot reach the browser", () => temporary(async root => {
+  const { loadExperiment } = await import("./saved")
+  const summary = await runBenchmark({ ...sample, matches: 1 }, root)
+  expect(Object.keys((await loadExperiment(root)).roster[0]).sort()).toEqual(["alias", "profile", "strategyVersion"])
+  summary.usage[0].reservedTokens = 12345
+  writeFileSync(join(root, "summary.json"), JSON.stringify(summary))
+  await expect(loadExperiment(root)).rejects.toThrow("budget")
+}))
+
+test("replacing a validation lock cannot make the cancelled owner unlink someone else's lock", () => temporary(async root => {
+  await runBenchmark(sample, root)
+  const stop = new AbortController()
+  const task = runBenchmark(sample, root, { resume: true, signal: stop.signal })
+  const lock = join(root, "run.lock")
+  rmSync(lock)
+  writeFileSync(lock, "replacement")
+  stop.abort()
+  await expect(task).rejects.toMatchObject({ name: "AbortError" })
+  expect(readFileSync(lock, "utf8")).toBe("replacement")
+}))
+
+test("Lab shutdown waits for durable results and its private setup can resume with the standard runner", () => temporary(async root => {
+  const { launchLab, stopLabRuns, resumeSetup } = await import("./session")
+  const spec = { ...sample, maxHands: 1, concurrency: 1, strategyPrompt: "private-prompt", apiKey: "private-key" }
+  const first = Promise.withResolvers<void>()
+  const run = launchLab(root, spec, defaultConfig, false, false, new AbortController(), p => {
+    if (p.completed === 1) first.resolve()
+  })
+  await first.promise
+  await expect(launchLab(root, spec, defaultConfig, false, false, new AbortController(), () => {})).rejects.toThrow("active")
+  await stopLabRuns()
+  expect((await run).status).toBe("interrupted")
+  const dir = join(root, spec.id)
+  expect(readdirSync(dir)).not.toContain("run.lock")
+  const partial = JSON.parse(readFileSync(join(dir, "summary.json"), "utf8"))
+  expect(partial.completed).toBe(1)
+  const setup = resumeSetup(root, spec.id)
+  expect(JSON.stringify(setup)).not.toContain("private-")
+  expect(setup.spec).toMatchObject({ id: spec.id, matches: spec.matches })
+  const finished = await runBenchmark(setup.spec, dir, { resume: true })
+  expect(finished.matches[0]).toEqual(partial.matches[0])
+  expect(finished.completed).toBe(spec.matches)
+}))
+
+test("a stop on the final durable progress callback cannot downgrade completion", () => temporary(async root => {
+  const stop = new AbortController()
+  const result = await runBenchmark(sample, root, { signal: stop.signal, onProgress(p) {
+    if (p.completed === sample.matches) stop.abort()
+  } })
+  expect(stop.signal.aborted).toBe(true)
+  expect(result.status).toBe("complete")
+  expect(JSON.parse(readFileSync(join(root, "summary.json"), "utf8")).status).toBe("complete")
+  const resumed = await runBenchmark(sample, root, { resume: true })
+  expect(result).toEqual(resumed)
+}))
+
+test("completion takes priority over cancellation only, not a real error", () => temporary(async root => {
+  const { outcome } = await import("./outcome")
+  expect(outcome(6, 6, "interrupted")).toEqual({ status: "complete", label: "Complete", exitCode: 0 })
+  expect(outcome(5, 6, "interrupted")).toEqual({ status: "interrupted", label: "Partial", exitCode: 2 })
+  expect(outcome(6, 6, "checkpoint-error")).toEqual({ status: "checkpoint-error", label: "Failed", exitCode: 1 })
+  const stop = new AbortController()
+  await expect(runBenchmark(sample, root, { signal: stop.signal, onProgress(p) {
+    if (p.completed === sample.matches) {
+      stop.abort()
+      throw Error("Failure on final callback")
+    }
+  } })).rejects.toThrow("Failure on final callback")
+  expect(readdirSync(root)).not.toContain("run.lock")
 }))

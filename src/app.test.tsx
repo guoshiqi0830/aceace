@@ -254,6 +254,12 @@ test("History opens a report and starts replay at the selected hand, returning t
     await ui.waitForFrame(frame => frame.includes("› Hand #2"))
     keys.pressEnter()
     await ui.waitForFrame(frame => frame.includes("AceAce · Replay") && frame.includes("Hand 2"))
+    keys.pressKey("e")
+    const analysis = await ui.waitForFrame(frame => frame.includes("Break-even equity 25.0%"))
+    expect(analysis).toContain("All hands hidden")
+    expect(analysis).toContain("0 samples")
+    keys.pressEscape()
+    await ui.waitForFrame(frame => frame.includes("E Equity"))
     keys.pressEscape()
     await ui.waitForFrame(frame => frame.includes("› Hand #2"))
     keys.pressEscape()
@@ -261,5 +267,35 @@ test("History opens a report and starts replay at the selected hand, returning t
   } finally {
     if (previous === undefined) delete process.env.ACEACE_MATCHES_DIR
     else process.env.ACEACE_MATCHES_DIR = previous
+  }
+})
+
+test("compact replay Equity accepts S, right, P and Space and shows only supported shortcuts", async () => {
+  const { readMatch } = await import("./game/match-reader")
+  const { ReplayScreen } = await import("./replay-screen")
+  const match = await readMatch(import.meta.dir + "/game/fixtures/v1/42f7db64-3f29-4cca-91cf-d72d6545aaa5")
+  await using ui = await testRender(() => <ReplayScreen match={match} initialHand={1}
+    speed="off" effects={config.data.game.effects} cycleSpeed={() => {}} onBack={() => {}} />,
+    { width: 42, height: 18, kittyKeyboard: true })
+  await ui.renderOnce()
+  const keys = ui.mockInput
+  const open = async () => {
+    keys.pressKey("e")
+    const frame = await ui.waitForFrame(frame => frame.includes("E / Esc Close"))
+    expect(frame).not.toMatch(/H Log|M Off|O Reveal/)
+  }
+  for (const step of [() => keys.pressKey("s"), () => keys.pressArrow("right")]) {
+    await open()
+    step()
+    await ui.waitForFrame(frame => frame.includes("Hand 1 · 2/") && frame.includes("E Equity"))
+    keys.pressArrow("left")
+    await ui.waitForFrame(frame => frame.includes("Hand 1 · 1/"))
+  }
+  for (const key of ["p", " "]) {
+    await open()
+    keys.pressKey(key)
+    await ui.waitForFrame(frame => frame.includes("Playing") && frame.includes("P Pause"))
+    keys.pressKey("p")
+    await ui.waitForFrame(frame => frame.includes("Paused"))
   }
 })
