@@ -1,8 +1,9 @@
 import { TextAttributes } from "@opentui/core"
-import { For, Match, Show, Switch } from "solid-js"
+import { useTerminalDimensions } from "@opentui/solid"
+import { For, Match, Show, Switch, createMemo } from "solid-js"
 import type { DecisionWait, GameState } from "./game/controller"
 import type { LegalAction } from "./holdem/engine"
-import type { ActionMenu } from "./player-input"
+import { actionKeys, type ActionMenu } from "./player-input"
 import { actionLabel, chips, colors, seatName, signedChips, title } from "./table-theme"
 import type { WagerPreset } from "./wager-presets"
 
@@ -19,6 +20,7 @@ export function ActionPanel(props: {
   onAmount: (value: string) => void
   investment: { add: number; to: number } | undefined
   result: { title: string; detail: string; players: readonly { name: string; stack: number; net: number }[] } | undefined
+  settled?: { stack: number; net: number }
   waiting: DecisionWait | null
   notice: string | null
   status: string
@@ -41,38 +43,68 @@ export function ActionPanel(props: {
     return info?.mode && info.mode !== "off" ? "Saving record…" : ""
   }
   const help = () => {
-    if (props.state.phase === "match-ended") return props.state.seats.length > 2 ? "Enter Lobby · D Last pots" : "Enter Lobby"
+    if (props.state.phase === "match-ended") return props.state.seats.length > 2 ? "T Report · Enter Lobby · D Last pots" : "Enter Lobby"
     if (props.state.batch) return "Enter / Space Skip"
     if (props.state.playback === "manual" && props.state.phase === "between-hands") return "Enter Next hand"
     return ""
   }
-  const actionHelp = () => props.actions.map(action => {
-    if (action.type === "fold") return "F Fold"
-    if (action.type === "check") return "C Check"
-    if (action.type === "call") return "C Call"
-    return action.type === "all-in" ? "A All-in" : "R Size"
-  }).join(" · ")
-  const investment = () => props.investment
-    ? `Add ${chips(props.investment.add)} · Total ${chips(props.investment.to)}` : ""
+  const selected = () => props.actions[props.selected]
+  const hint = () => {
+    const action = selected()
+    if (!action) return ""
+    switch (action.type) {
+      case "fold": return "Give up this hand"
+      case "check": return "Stay in for free"
+      case "bet":
+      case "raise": return `Choose size · ${chips(action.minTo)}–${chips(action.maxTo)}`
+      case "all-in": return "Confirmation required"
+      case "call": return "Match the current bet"
+    }
+  }
   const footer = () => {
     const inspecting = props.state.viewpoint.kind === "spectator" ? "I Inspect · " : ""
-    if (props.result) return `${inspecting}Enter Lobby · ${recording()}`
+    if (props.compact && !props.result) {
+      const pots = props.state.seats.length > 2 ? "D Pots  " : ""
+      const inspect = inspecting ? "I AI  " : ""
+      const log = props.viewingHistory ? "" : "H Log  "
+      const rec = props.state.recording?.status === "error" ? "REC!  " : ""
+      return `${rec}${inspect}${pots}${log}M ${props.animationLabel}  B Lobby`
+    }
+    if (props.result) return `T Report · Enter Lobby · ${inspecting}${recording()}`
     const log = props.viewingHistory ? "" : "H Log · "
-    if (props.state.seats.length > 2 && props.compact) return `${inspecting}D Pots · ${log}M ${props.animationLabel} · B Lobby`
     const pots = props.state.seats.length > 2 ? "D Pots · " : ""
     const exit = props.menu === "actions" && !props.viewingHistory ? " · Esc Exit" : ""
     return `${inspecting}${recording()} · ${pots}${log}M ${props.animationLabel} · B Lobby${exit}`
   }
-  const presetRow = (presets: readonly WagerPreset[]) => (
-    <box flexDirection="row" height={1} gap={1}>
-      <For each={presets}>
-        {(preset) => <text fg={preset.key === props.presetKey ? colors.blackSuit : colors.ink}
-          bg={preset.key === props.presetKey ? colors.gold : colors.back} wrapMode="none">
-          {`${preset.key} ${preset.label}${preset.add === null ? "" : ` +${chips(preset.add)}`}`}
-        </text>}
-      </For>
-    </box>
-  )
+  const dimensions = useTerminalDimensions()
+  // The table and panel each reserve one column on either side.
+  const available = () => dimensions().width - 4
+  const investment = createMemo(() => {
+    if (!props.investment) return ""
+    const add = `Add ${chips(props.investment.add)}`
+    const total = `Total ${chips(props.investment.to)}`
+    const line = `${add} · ${total}`
+    return Bun.stringWidth(line) <= available() ? line : `${add}\n${total}`
+  })
+  const splitAmount = () => investment().includes("\n")
+  const presetRows = createMemo(() => {
+    const rows: { key: string; text: string }[][] = []
+    let used = 0
+    for (const preset of props.presets) {
+      const text = `${preset.key} ${preset.label}${preset.add === null ? "" : ` +${chips(preset.add)}`}`
+      const width = Bun.stringWidth(text)
+      if (!rows.length || used + width > available()) {
+        rows.push([])
+        used = 0
+      }
+      rows.at(-1)!.push({ key: preset.key, text })
+      used += width + 1
+    }
+    // Preserve the confirmation and navigation lines even for 16-digit stacks.
+    const selectedRow = rows.findIndex(row => row.some(item => item.key === props.presetKey))
+    const start = Math.max(0, Math.min(rows.length - 3, selectedRow - 1))
+    return rows.slice(start, start + 3)
+  })
 
   return (
     <box height={actionPanelHeight} flexShrink={0} paddingX={1} backgroundColor={colors.panel}>
@@ -112,14 +144,36 @@ export function ActionPanel(props: {
             </>
           )}
         </Match>
+        <Match when={props.settled}>
+          {summary => <>
+            <box height={1} flexDirection="row" gap={2}>
+              <text fg={colors.ink} attributes={TextAttributes.BOLD}>{`HAND ${props.state.completedHands}`}</text>
+              <text fg={summary().net > 0 ? colors.mint : summary().net < 0 ? colors.error : colors.muted}>
+                {signedChips(summary().net)}
+              </text>
+              <text fg={colors.ink}>{`Stack ${chips(summary().stack)}`}</text>
+            </box>
+            <text fg={colors.muted} height={1} wrapMode="none" truncate>{props.latest}</text>
+            <text marginTop={1} marginBottom={1} alignSelf="flex-start" fg={colors.blackSuit} bg={colors.gold}
+              attributes={TextAttributes.BOLD}>{" Enter  Next hand "}</text>
+          </>}
+        </Match>
         <Match when={props.actions.length}>
           <Switch>
             <Match when={props.menu === "presets"}>
-              <text height={1} fg={colors.gold} attributes={TextAttributes.BOLD}>
-                {`${title(wager()!.type)} size · ${wager()!.minTo}–${wager()!.maxTo} total`}
-              </text>
-              {presetRow(props.compact ? props.presets.filter(preset => Number(preset.key) <= 3) : props.presets)}
-              {presetRow(props.compact ? props.presets.filter(preset => Number(preset.key) > 3) : [])}
+              <Show when={presetRows().length < 3}>
+                <text height={1} fg={colors.gold} attributes={TextAttributes.BOLD}>
+                  {`${title(wager()!.type)} size · ${wager()!.minTo}–${wager()!.maxTo} total`}
+                </text>
+              </Show>
+              <For each={presetRows()}>{row =>
+                <box flexDirection="row" height={1} gap={1}>
+                  <For each={row}>{item =>
+                    <text flexShrink={0} fg={item.key === props.presetKey ? colors.blackSuit : colors.ink}
+                      bg={item.key === props.presetKey ? colors.gold : colors.back} wrapMode="none">{item.text}</text>
+                  }</For>
+                </box>
+              }</For>
             </Match>
             <Match when={props.menu === "custom"}>
               <text height={1} fg={colors.gold} attributes={TextAttributes.BOLD}>Custom amount</text>
@@ -137,21 +191,26 @@ export function ActionPanel(props: {
               <text height={2} fg={colors.muted}>Commit your remaining chips?</text>
             </Match>
             <Match when={props.menu === "actions"}>
-              <box flexDirection="row" height={1} gap={props.compact ? 0 : 1}>
+              <box flexDirection="row" height={1} gap={1}>
+                <text fg={colors.mint} attributes={TextAttributes.BOLD}>YOUR TURN</text>
+                <text fg={colors.muted} wrapMode="none" truncate>{`· ${hint()}`}</text>
+              </box>
+              <box flexDirection="row" height={1} gap={1}>
                 <For each={props.actions}>
-                  {(action, index) => (
-                    <text fg={index() === props.selected ? colors.blackSuit : colors.ink}
-                      bg={index() === props.selected ? colors.gold : colors.back} attributes={TextAttributes.BOLD}>
-                      {` ${actionLabel(action)} `}
+                  {(action, index) => {
+                    const active = () => index() === props.selected
+                    const padding = () => props.compact ? "" : "  "
+                    return <text fg={active() ? colors.blackSuit : colors.ink}
+                      bg={active() ? colors.gold : colors.back} attributes={TextAttributes.BOLD}>
+                      {`${padding()}${actionKeys[action.type].toUpperCase()} ${actionLabel(action)}${padding()}`}
                     </text>
-                  )}
+                  }}
                 </For>
               </box>
-              <text height={1} fg={colors.muted} wrapMode="none" truncate>{actionHelp()}</text>
               <text height={1} fg={props.notice ? colors.error : colors.muted} wrapMode="none" truncate>{props.notice ?? props.latest}</text>
             </Match>
           </Switch>
-          <text height={1} fg={colors.ink} wrapMode="none">{investment()}</text>
+          <text height={splitAmount() ? 2 : 1} flexShrink={0} fg={colors.gold} wrapMode="none">{investment()}</text>
           <text height={1} fg={colors.muted} wrapMode="none" truncate>
             {props.menu === "actions" ? `←/→ Select · Enter OK${wager() ? " · Tab Custom" : ""}`
               : props.menu === "presets" ? "←/→ or # · Enter OK · Esc Back"
@@ -160,7 +219,7 @@ export function ActionPanel(props: {
         </Match>
         <Match when={true}>
           <Show when={props.waiting} fallback={
-            <text height={1} fg={colors.gold} wrapMode="none" truncate attributes={TextAttributes.BOLD}>{props.status || help()}</text>
+            <text height={1} fg={colors.gold} wrapMode="none" truncate attributes={TextAttributes.BOLD}>{props.status || help() || (props.state.phase === "between-hands" ? "Hand complete" : "")}</text>
           }>
             {(wait) => (
               <box flexDirection="row" height={1} gap={1}>
@@ -183,7 +242,7 @@ export function ActionPanel(props: {
           </text>
         </Match>
       </Switch>
-      <Show when={!props.state.confirmLobby && !props.potOpen && props.state.phase !== "human-eliminated" && props.menu !== "custom" && props.menu !== "all-in"}>
+      <Show when={!props.state.confirmLobby && !props.potOpen && props.state.phase !== "human-eliminated" && props.menu !== "custom" && props.menu !== "all-in" && !splitAmount()}>
         <text height={1} fg={colors.muted} wrapMode="none" truncate>
           {footer()}
         </text>

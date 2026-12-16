@@ -60,6 +60,7 @@ export function playerForm(config: GameConfig, player?: PlayerProfile, copy = fa
       id: originalId ?? nextConfigId(player ? `${player.id}-copy` : "new-player", [localProfile.id, ...config.players.map(row => row.id)]),
       name: player ? player.name + (copy ? " (copy)" : "") : "",
       modelId: player?.modelId ?? "", avatarId: player?.avatarId ?? "", accentColor: player?.accentColor ?? "",
+      publicStats: !copy && player?.statsId ? "on" : "off",
       strategyPrompt: player?.strategyPrompt ?? "",
       memoryEnabled: memory.enabled ? "on" : "off",
       recentHands: String(memory.recentHands),
@@ -79,6 +80,7 @@ export function formFields(form: SettingsForm, config: GameConfig): readonly For
     ...identity,
     { key: "avatarId", label: "Avatar", choices: avatarChoices },
     { key: "accentColor", label: "Accent color", choices: accentChoices },
+    { key: "publicStats", label: "Public stats ID", choices: onOff },
     { key: "modelId", label: "Model", choices: [
       { value: "", label: "Local Bot" }, ...config.models.map(model => ({ value: model.id, label: `${model.name} (${model.id})` })),
     ] },
@@ -129,7 +131,9 @@ export function applyForm(config: GameConfig, form: SettingsForm): GameConfig {
       enabled: values.memoryEnabled === "on", recentHands: optionalNumber(values.recentHands, "Recent hands"),
       maxHistoryChars: Number(values.historyBudget), opponentStats: values.opponentStats === "on",
     }) : undefined
+    const previous = config.players.find(player => player.id === form.originalId)
     return updatePlayer(config, form.originalId, {
+      ...(values.publicStats === "on" ? { statsId: previous?.statsId ?? crypto.randomUUID() } : {}),
       id: values.id.trim(), name: values.name, modelId: values.modelId || null,
       strategyPrompt: values.modelId ? values.strategyPrompt : undefined,
       ...parseIdentity({ avatarId: values.avatarId || undefined, accentColor: values.accentColor || undefined }),

@@ -1,12 +1,14 @@
+import { liveReport } from "../analytics/match-report"
 import type { Card } from "../holdem/cards"
 import type { Action, GameEvent, HandOutcome, HandResult, MatchResult, MatchSnapshot, SeatId, Street, Transition } from "../holdem/engine"
 import type { DecisionFailure, ProviderIssue, TokenUsage } from "./agent"
 import type { EndReason, SeatLabel } from "./controller"
-import { buildMemory, countHand, emptySeatStats, type SeatStats } from "./memory"
+import { buildMemory } from "./memory"
+import { countHand, emptySeatStats, type SeatStats } from "../analytics/player-stats"
 import type { MemorySettings } from "./memory-settings"
 import type { PublicAction, RecordedSettlement } from "./views"
 import type { FinalResult, RecordedStack } from "./recording-types"
-import type { RecordedReply, SentDecision, StrategyVersion } from "./trace"
+import type { RecordRedactor, RecordedReply, SentDecision, StrategyVersion } from "./trace"
 
 type Stacks = readonly RecordedStack[]
 type Hands = Extract<GameEvent, { type: "hole-cards-dealt" }>["hands"]
@@ -104,6 +106,10 @@ export class MatchHistory {
     this.#append({ type: "match-started", seats: seats.map(({ seatId, name, type, avatarId, accentColor }) => ({ seatId, name, type, avatarId, accentColor })),
       blinds: initial.blinds, startingStacks: this.#latestStacks, maxHands })
     this.started = this.#records[0] as typeof this.started
+  }
+
+  report(redactor: RecordRedactor) {
+    return liveReport(this.#records, redactor)
   }
 
   snapshot() {

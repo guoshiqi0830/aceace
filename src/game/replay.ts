@@ -1,3 +1,4 @@
+import { analyzeEquity, type Analysis } from "../analytics/equity"
 import type { BatchIdentity, DecisionRecord, PresentationBatch } from "./controller"
 import type { DecisionAttempt, MatchHistory } from "./match-history"
 import { recordedEvent, recordedOpening, type ReadMatch } from "./match-reader"
@@ -23,6 +24,7 @@ export interface ReplayState {
   readonly table: TableView
   readonly total: number
   readonly position: number
+  readonly analysis?: Analysis | "loading"
   readonly playing: boolean
   readonly omniscient: boolean
   readonly batch: PresentationBatch | null
@@ -46,6 +48,7 @@ export class ReplayController {
   readonly #listeners = new Set<(state: ReplayState) => void>()
   #state: ReplayState
   #timer?: ReturnType<typeof setTimeout>
+  #analysis?: AbortController
   #batch = 0
 
   constructor(readonly match: ReadMatch, private readonly paceMs = 320) {
@@ -139,6 +142,7 @@ export class ReplayController {
   }
 
   #goto(position: number, animate: boolean, playing: boolean, omniscient = this.#state.omniscient) {
+    this.#analysis?.abort()
     clearTimeout(this.#timer)
     const { total, table: before } = this.#state
     const frame = this.#frame(position)
@@ -152,6 +156,11 @@ export class ReplayController {
     this.#publish({ total, position, table, batch, omniscient, playing: playing && position < total,
       decisionId: frame?.requestId, currentAction, decisions })
     this.#queue()
+  }
+
+  seekHand(handId: number) {
+    const hand = this.#hands.get(handId)
+    if (hand) this.seek(hand.position)
   }
 
   seek(position: number) {
@@ -181,7 +190,26 @@ export class ReplayController {
     if (this.match.metadata.recordingMode === "full") this.#goto(this.#state.position, false, this.#state.playing, !this.#state.omniscient)
   }
 
+  async showEquity() {
+    if (this.#state.batch || this.#state.analysis) return
+    this.pause()
+    const task = new AbortController()
+    this.#analysis = task
+    const { table } = this.#state
+    this.#publish({ ...this.#state, analysis: "loading" })
+    let analysis: Analysis
+    try { analysis = await analyzeEquity(table, task.signal) }
+    catch { analysis = { unavailable: "Cannot evaluate this frame" } }
+    if (!task.signal.aborted) this.#publish({ ...this.#state, analysis })
+  }
+
+  closeEquity() {
+    this.#analysis?.abort()
+    if (this.#state.analysis) this.#publish({ ...this.#state, analysis: undefined })
+  }
+
   play() {
+    this.closeEquity()
     if (this.#state.playing || this.#state.position >= this.#state.total) return
     this.#publish({ ...this.#state, playing: true })
     this.#queue()
@@ -207,6 +235,7 @@ export class ReplayController {
   }
 
   dispose() {
+    this.#analysis?.abort()
     clearTimeout(this.#timer)
     this.#listeners.clear()
   }

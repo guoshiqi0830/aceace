@@ -49,7 +49,8 @@ export class OpenAICompatibleAgent implements PlayerAgent {
     validateStrategyCredential(prompt, this.#apiKey)
   }
 
-  async decide(observation: PlayerObservation, signal: AbortSignal, trace?: DecisionTraceSink, strategy?: StrategyVersion): Promise<AgentDecision> {
+  async decide(observation: PlayerObservation, signal: AbortSignal, trace?: DecisionTraceSink, strategy?: StrategyVersion,
+    beforeSend?: (bodyBytes: number) => void): Promise<AgentDecision> {
     signal.throwIfAborted()
     const strategyPrompt = strategy?.prompt ?? this.#strategyPrompt
     this.validateStrategy(strategyPrompt ?? "")
@@ -65,6 +66,8 @@ export class OpenAICompatibleAgent implements PlayerAgent {
     })
     if (this.#apiKey) trace?.protect?.(this.#apiKey)
     trace?.sent({ ...prompt, provider: "openai-compatible", model: this.#model, parameters })
+    signal.throwIfAborted()
+    beforeSend?.(Buffer.byteLength(body))
     let response: Response
     try {
       response = await fetch(this.#endpoint, {

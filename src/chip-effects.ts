@@ -16,6 +16,13 @@ export function between(first: Point, last: Point, progress: number): Point {
   }
 }
 
+export function dealPosition(deck: Point, seat: Point, progress: number, slot: number): Point {
+  const t = 1 - (1 - progress) ** 2
+  const point = between(deck, seat, t)
+  const curve = Math.min(4, Math.abs(deck.y - seat.y) / 2)
+  return { x: point.x + Math.round((slot === 0 ? -1 : 1) * curve * Math.sin(Math.PI * t)), y: point.y }
+}
+
 export function chipCount(amount: number, bigBlind: number, accent?: WinLevel | "All-in"): number {
   if (accent === "Huge Win" || accent === "All-in") return 10
   if (accent === "Big Win") return 8

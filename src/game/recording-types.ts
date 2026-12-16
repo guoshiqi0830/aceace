@@ -13,10 +13,15 @@ export type FinalResult = (
   | { readonly kind: "tie" | "abandoned" | "interrupted" }
 ) & { readonly players: readonly (RecordedStack & { readonly net?: number })[]; readonly pot: number; readonly rankings?: MatchResult["rankings"] }
 
+// Opaque, opt-in profile identity. Never derive it from a model, name or prompt.
+export const validStatsId = (value: unknown): value is string =>
+  typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)
+
 export interface RecordedSeat extends PlayerIdentity {
   readonly seatId: SeatId
   readonly name: string
   readonly type: "human" | "agent"
+  readonly statsId?: string
   readonly profileId?: string
   readonly provider?: "local" | "openai-compatible" | "codex"
   readonly modelId?: string

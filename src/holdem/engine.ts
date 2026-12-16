@@ -3,6 +3,10 @@ import { partitionPots, splitPot, type ChipAmount, type Pot, type PotResult } fr
 
 export type { Pot, PotResult } from "./pots"
 
+export function wagerType(streetBet: number, to: number): "bet" | "raise" | undefined {
+  if (to > streetBet) return streetBet === 0 ? "bet" : "raise"
+}
+
 export type SeatId = string
 export type Street = "preflop" | "flop" | "turn" | "river"
 export type SeatStatus = "active" | "folded" | "all-in" | "eliminated"
@@ -14,6 +18,36 @@ export function priceToMatch(
   // A lone seat with chips can only match live wagers actually posted.
   return opponents.reduce((highest, player) => player.status === "active" || player.status === "all-in"
     ? Math.max(highest, player.streetContribution) : highest, 0)
+}
+
+type BettingSeat = Pick<PlayerSnapshot, "status" | "streetContribution"> & { actedAt: number | null }
+
+export function wagerRange(players: readonly (BettingSeat & { stack: number })[], actor: number, bet: number, lastFullRaise: number) {
+  const player = players[actor]
+  if (player.actedAt !== null && bet - player.actedAt < lastFullRaise) return
+  if (!players.some(other => other !== player && other.status === "active" && other.stack + other.streetContribution > bet)) return
+  const maxTo = player.streetContribution + player.stack
+  const type = wagerType(bet, maxTo)
+  if (type) return { type, minTo: Math.min(maxTo, bet + lastFullRaise), maxTo }
+}
+
+// Start after the big blind preflop, the dealer on later streets, or the last actor.
+// A lone active player only acts when there are live chips left to match.
+export function nextBettingStep(players: readonly BettingSeat[], after: number, streetBet: number, street: Street):
+  number | "next-street" | "finish" {
+  const active = players.flatMap((player, index) => player.status === "active" ? [index] : [])
+  if (active.length === 0) return "finish"
+  if (active.length === 1) {
+    const [sole] = active
+    const price = priceToMatch(players.filter((_, index) => index !== sole), streetBet)
+    return players[sole].streetContribution < price ? sole : "finish"
+  }
+  for (let offset = 1; offset <= players.length; offset++) {
+    const index = (after + offset) % players.length
+    const player = players[index]
+    if (player.status === "active" && (player.actedAt === null || player.streetContribution < streetBet)) return index
+  }
+  return street === "river" ? "finish" : "next-street"
 }
 
 export function chipsToCall(stack: number, streetContribution: number, price: number): number {
@@ -50,6 +84,7 @@ export interface MatchOptions {
   readonly random?: () => number
   /** Full deck in draw order, reused for each hand when supplied. */
   readonly deck?: readonly Card[]
+  readonly randomForHand?: (handId: number) => () => number
 }
 
 export interface PlayerSnapshot extends SeatStack {
@@ -202,6 +237,7 @@ export class HoldemEngine {
   readonly #players: PlayerState[]
   readonly #blinds: NonNullable<MatchOptions["blinds"]>
   readonly #random: () => number
+  readonly #randomForHand?: MatchOptions["randomForHand"]
   readonly #deck?: readonly Card[]
   #maxHands: number | null
   #hand: HandState | null = null
@@ -223,6 +259,7 @@ export class HoldemEngine {
     }
     this.#maxHands = options.maxHands ?? null
     if (this.#maxHands !== null && !positiveChips(this.#maxHands)) throw new RangeError("Hand limit must be a positive safe integer")
+    this.#randomForHand = options.randomForHand
     if (options.deck) {
       validateDeck(options.deck)
       this.#deck = [...options.deck]
@@ -292,7 +329,7 @@ export class HoldemEngine {
     const hand: HandState = {
       id: (previous?.id ?? 0) + 1, dealer, smallBlind, bigBlind, participants,
       openingStacks: this.#players.map(({ stack }) => stack),
-      deck: this.#deck ?? shuffleDeck(this.#random), nextCard: 0,
+      deck: this.#deck ?? shuffleDeck(this.#randomForHand?.((previous?.id ?? 0) + 1) ?? this.#random), nextCard: 0,
       actionVersion: 0, acting: null, street: "preflop", board: [],
       bet: this.#blinds.big, lastFullRaise: this.#blinds.big, result: null,
     }
@@ -336,8 +373,7 @@ export class HoldemEngine {
     const amount = "to" in action ? action.to - player.streetContribution
       : action.type === "call" ? Math.min(player.stack, price - player.streetContribution) : 0
     if ("to" in action) {
-      const increment = action.to - hand.bet
-      if (increment >= hand.lastFullRaise) hand.lastFullRaise = increment
+      hand.lastFullRaise = Math.max(hand.lastFullRaise, action.to - hand.bet)
       hand.bet = action.to
     }
     player.actedAt = "to" in action ? action.to : price
@@ -363,13 +399,9 @@ export class HoldemEngine {
     const player = this.#players[hand.acting]
     const toCall = chipsToCall(player.stack, player.streetContribution, this.#price(hand, hand.acting))
     const legal: LegalAction[] = [{ type: "fold" }, toCall > 0 ? { type: "call", amount: toCall } : { type: "check" }]
-    const mayRaise = player.actedAt === null || hand.bet - player.actedAt >= hand.lastFullRaise
-    const canRespond = this.#players.some(other =>
-      other !== player && other.status === "active" && other.stack + other.streetContribution > hand.bet)
-    const maxTo = player.streetContribution + player.stack
-    if (mayRaise && canRespond && maxTo > hand.bet) {
-      const minTo = maxTo - hand.bet < hand.lastFullRaise ? maxTo : hand.bet + hand.lastFullRaise
-      legal.push({ type: hand.bet === 0 ? "bet" : "raise", minTo, maxTo }, { type: "all-in", amount: player.stack })
+    const range = wagerRange(this.#players, hand.acting, hand.bet, hand.lastFullRaise)
+    if (range) {
+      legal.push(range, { type: "all-in", amount: player.stack })
     } else if (player.stack <= toCall) {
       legal.push({ type: "all-in", amount: player.stack })
     }
@@ -377,28 +409,11 @@ export class HoldemEngine {
   }
 
   #advance(hand: HandState, after: number, events: GameEvent[]) {
-    const live = hand.participants.filter(seat => eligible(this.#players[seat]))
-    if (live.length === 1) {
-      this.#finishHand(hand, live, events)
-      return
-    }
-
-    const able = live.filter(seat => this.#players[seat].status === "active")
-    if (able.length < 2) {
-      const sole = able[0]
-      if (sole !== undefined && this.#players[sole].streetContribution < this.#price(hand, sole)) this.#actNext(hand, events, sole)
-      else this.#finishHand(hand, live, events)
-      return
-    }
-
-    const next = this.#clockwiseAfter(after).find(seat => {
-      const player = this.#players[seat]
-      return player.status === "active" && (player.actedAt === null || player.streetContribution < hand.bet)
-    })
-    if (next !== undefined) {
+    const next = nextBettingStep(this.#players, after, hand.bet, hand.street)
+    if (typeof next === "number") {
       this.#actNext(hand, events, next)
-    } else if (hand.street === "river") {
-      this.#finishHand(hand, live, events)
+    } else if (next === "finish") {
+      this.#finishHand(hand, hand.participants.filter(seat => eligible(this.#players[seat])), events)
     } else {
       for (const player of this.#players) {
         player.streetContribution = 0
@@ -407,8 +422,7 @@ export class HoldemEngine {
       hand.bet = 0
       hand.lastFullRaise = this.#blinds.big
       this.#revealNextStreet(hand, events)
-      const first = this.#clockwiseAfter(hand.dealer).find(seat => this.#players[seat].status === "active")!
-      this.#actNext(hand, events, first)
+      this.#advance(hand, hand.dealer, events)
     }
   }
 

@@ -2,43 +2,7 @@ import type { Card } from "../holdem/cards"
 import type { Action, SeatId, Street } from "../holdem/engine"
 import type { HandSummary } from "./match-history"
 import type { MemorySettings } from "./memory-settings"
-
-const streets = ["preflop", "flop", "turn", "river"] as const
-
-export interface SeatStats {
-  handsPlayed: number
-  vpip: number
-  pfr: number
-  foldsToRaise: number
-  facingRaises: number
-  showdownCount: number
-  allInCount: number
-}
-
-export function emptySeatStats(): SeatStats {
-  return { handsPlayed: 0, vpip: 0, pfr: 0, foldsToRaise: 0, facingRaises: 0, showdownCount: 0, allInCount: 0 }
-}
-
-export function countHand(stats: SeatStats, seatId: SeatId, hand: HandSummary) {
-  if (!hand.participatingSeats.includes(seatId)) return
-  const preflop = hand.actions.preflop.filter(action => action.seatId === seatId)
-  stats.handsPlayed++
-  stats.vpip += Number(preflop.some(action => action.amount > 0))
-  stats.pfr += Number(preflop.some(action => action.action.type === "raise"))
-  stats.showdownCount += Number(hand.showdown.some(row => row.seatId === seatId))
-  stats.allInCount += Number(hand.allInSeats.includes(seatId))
-  for (const street of streets) {
-    let facingRaise = false
-    for (const action of hand.actions[street]) {
-      if (facingRaise && action.seatId === seatId) {
-        stats.facingRaises++
-        stats.foldsToRaise += Number(action.action.type === "fold")
-        facingRaise = false
-      }
-      if (action.action.type === "raise") facingRaise = action.seatId !== seatId
-    }
-  }
-}
+import { streets, type SeatStats } from "../analytics/player-stats"
 
 interface Rate {
   readonly count: number

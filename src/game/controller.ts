@@ -1,5 +1,6 @@
 import type { Action, ActionInput, HoldemEngine, MatchResult, SeatId, Submission, Transition } from "../holdem/engine"
 import { AgentError, isTimeoutMs, readTokenUsage, type AgentDecision, type DecisionFailure, type PlayerAgent, type ProviderIssue, type TokenUsage } from "./agent"
+import { PlaybackScheduler } from "./playback-scheduler"
 import { MatchHistory } from "./match-history"
 import { MatchRecorder, type RecordingOptions } from "./match-recorder"
 import { CodexAgent } from "./codex-agent"
@@ -150,7 +151,7 @@ export class GameController {
   #redactor = new RecordRedactor()
   #recorder?: MatchRecorder
   #pending: PendingDecision | null = null
-  #scheduled: { matchId: number; cancel: () => void } | null = null
+  readonly #scheduler: PlaybackScheduler
   #batchId = 0
   #requestId = 0
   #viewportAvailable = true
@@ -170,6 +171,7 @@ export class GameController {
     if (new Set(agents.map(seat => seat.agent)).size !== agents.length) throw new Error("Create a separate agent for each seat")
     if (agents.some(seat => !isTimeoutMs(seat.timeoutMs))) throw new RangeError("Invalid agent timeout")
     this.#clock = options.clock ?? realClock
+    this.#scheduler = new PlaybackScheduler(this.#clock, options)
     this.#initialViewpoint = humans.length ? { kind: "player", seatId: humans[0].seatId } : { kind: "spectator" }
     this.#state = {
       matchId: 0, phase: "ready", table: null, batch: null,
@@ -185,6 +187,10 @@ export class GameController {
 
   getState(): GameState {
     return structuredClone(this.#state)
+  }
+
+  getReport() {
+    if (this.#state.phase === "match-ended") return this.#history?.report(this.#redactor)
   }
 
   getMatchHistory() {
@@ -353,8 +359,10 @@ export class GameController {
     if (this.#viewportAvailable === available) return
     this.#viewportAvailable = available
     const { playback, phase } = this.#state
-    if (!available && this.#state.table && phase !== "match-ended" && (playback === "playing" || playback === "stepping")) {
-      this.#publish({ ...this.#stopProgress(), playback: "paused" })
+    if (available) {
+      this.#queueProgress()
+    } else if (this.#state.table && phase !== "match-ended" && playback !== "paused") {
+      this.#publish({ ...this.#stopProgress(), playback: playback === "manual" ? "manual" : "paused" })
     }
   }
 
@@ -413,8 +421,8 @@ export class GameController {
   }
 
   #canProgress(): boolean {
-    const { phase, batch, confirmLobby, endReason, playback } = this.#state
-    return (this.#viewportAvailable || playback === "manual")
+    const { phase, batch, confirmLobby, endReason } = this.#state
+    return this.#viewportAvailable
       && !batch && !confirmLobby && !this.#pending && !endReason && (phase === "agent" || phase === "between-hands")
   }
 
@@ -425,20 +433,10 @@ export class GameController {
   }
 
   #queueProgress(): void {
-    if (!this.#canProgress() || this.#scheduled) return
-    const { phase, playback } = this.#state
-    if (playback === "paused" || (playback === "manual" && phase === "between-hands")) return
-    if (playback !== "playing") {
-      this.#advance()
-      return
-    }
-    const delay = phase === "between-hands" ? this.options.handDelayMs ?? 1200 : this.options.actionDelayMs ?? 280
-    const task = { matchId: this.#state.matchId, cancel: () => {} }
-    this.#scheduled = task
-    task.cancel = this.#clock.after(delay, () => {
-      if (this.#scheduled !== task || task.matchId !== this.#state.matchId) return
-      this.#scheduled = null
-      this.#advance()
+    if (!this.#canProgress()) return
+    const { matchId } = this.#state
+    this.#scheduler.queue(this.#state, () => {
+      if (matchId === this.#state.matchId) this.#advance()
     })
   }
 
@@ -471,9 +469,7 @@ export class GameController {
   }
 
   #stopProgress(): GameState {
-    const scheduled = this.#scheduled
-    this.#scheduled = null
-    scheduled?.cancel()
+    this.#scheduler.cancel()
     const pending = this.#pending
     this.#pending = null
     if (!pending) return this.#state

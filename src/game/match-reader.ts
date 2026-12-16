@@ -27,12 +27,15 @@ export async function readMatchMetadata(directory: string): Promise<MatchMetadat
   return value
 }
 
-export async function readMatch(directory: string) {
+export async function readMatch(directory: string, signal?: AbortSignal) {
+  signal?.throwIfAborted()
   const metadata = await readMatchMetadata(directory)
+  signal?.throwIfAborted()
   const validator = new MatchValidator(metadata)
   const issues: string[] = []
   const records: MatchRecord[] = []
-  const eventsFile = await readFile(join(directory, "events.jsonl"), "utf8").catch(() => {
+  const eventsFile = await readFile(join(directory, "events.jsonl"), { encoding: "utf8", signal }).catch(() => {
+    signal?.throwIfAborted()
     issues.push("Events file unavailable")
     return ""
   })
@@ -43,6 +46,10 @@ export async function readMatch(directory: string) {
   let settled = 0
   let terminal = false
   for (const [index, line] of lines.entries()) {
+    if (signal && index % 1024 === 0) {
+      if (index) await Bun.sleep(1)
+      signal.throwIfAborted()
+    }
     let value: unknown
     try { value = JSON.parse(line) } catch { /* Keep the valid prefix. */ }
     if (!object(value) || value.matchId !== metadata.matchId || !recordShape(value, metadata.recordingMode === "full", metadata.schemaVersion === 2)) {

@@ -7,6 +7,8 @@ import { readMatch, type ReadMatch } from "./game/match-reader"
 import type { MatchMetadata } from "./game/recording-types"
 import { terminalText } from "./game/trace"
 import { avatarGlyph, playerIdentity } from "./player-identity"
+import { matchReport, type MatchReport } from "./analytics/match-report"
+import { ReportScreen } from "./match-report"
 import { ReplayScreen } from "./replay-screen"
 import type { AnimationSpeed } from "./table-animation"
 import { chips, colors, signedChips } from "./table-theme"
@@ -88,6 +90,7 @@ export function MatchLibrary(props: { speed: AnimationSpeed; effects: EffectsCon
   const [cursor, setCursor] = createSignal(0)
   const [selected, setSelected] = createSignal<LibraryEntry>()
   const [match, setMatch] = createSignal<ReadMatch>()
+  const [report, setReport] = createSignal<MatchReport>()
   const [replay, setReplay] = createSignal<ReadMatch>()
   const [note, setNote] = createSignal("")
   const [busy, setBusy] = createSignal(false)
@@ -130,7 +133,7 @@ export function MatchLibrary(props: { speed: AnimationSpeed; effects: EffectsCon
 
   onMount(() => { void refresh() })
   useKeyboard(key => {
-    if (replay() || key.ctrl || key.meta) return
+    if (report() || replay() || key.ctrl || key.meta) return
     key.preventDefault()
     if (key.name === "escape" && !key.repeated) {
       if (!selected()) { props.onBack(); return }
@@ -146,6 +149,10 @@ export function MatchLibrary(props: { speed: AnimationSpeed; effects: EffectsCon
       return
     }
     if (key.repeated) return
+    if (key.name === "t" && match()) {
+      setReport(matchReport(match()!))
+      return
+    }
     if (key.name === "r") {
       const entry = selected()
       if (entry) void openDetails(entry)
@@ -159,7 +166,7 @@ export function MatchLibrary(props: { speed: AnimationSpeed; effects: EffectsCon
     }
   })
 
-  return <Show when={replay()} keyed fallback={<box width="100%" height="100%" paddingX={1} backgroundColor={colors.background}>
+  return <Show when={report()} keyed fallback={<Show when={replay()} keyed fallback={<box width="100%" height="100%" paddingX={1} backgroundColor={colors.background}>
     <text height={1} fg={colors.gold} attributes={TextAttributes.BOLD}>♠ AceAce · Match History</text>
     <Show when={selected()} keyed fallback={<box flexGrow={1} minHeight={0} overflow="hidden">
       <Show when={entries().length} fallback={
@@ -195,10 +202,13 @@ export function MatchLibrary(props: { speed: AnimationSpeed; effects: EffectsCon
       {entry => <Detail entry={entry} match={match()} note={note()} refScroll={node => { details = node }} />}
     </Show>
     <text fg={colors.muted} height={1} wrapMode="none" truncate>
-      {selected() ? `${match()?.records.some(record => record.type === "hand-started") ? "Enter Replay · " : ""}R Recheck · Esc List`
+      {selected() ? `${match()?.records.some(row => row.type === "hand-settled") ? "T Report · " : ""}${match()?.records.some(record => record.type === "hand-started") ? "Enter Replay · " : ""}R Recheck · Esc List`
         : "↑↓/Pg Browse · Enter Details · R Refresh · Esc Lobby"}
     </text>
   </box>}>
     {saved => <ReplayScreen match={saved} speed={props.speed} effects={props.effects} cycleSpeed={props.cycleSpeed} onBack={() => queueMicrotask(() => { setReplay(undefined); setSelected(undefined); setMatch(undefined) })} />}
+  </Show>}>
+    {data => <ReportScreen match={match()!} report={data} speed={props.speed} effects={props.effects}
+      cycleSpeed={props.cycleSpeed} onBack={() => queueMicrotask(() => setReport(undefined))} />}
   </Show>
 }

@@ -63,7 +63,7 @@ export class MatchRecorder {
       const details = configured.find(entry => entry.seatId === seat.seatId)
       const { profileId, provider, modelId, connectionId, requestOptions, timeoutMs, memory, decisionRationale } = details ?? {}
       const strategy = details?.strategy
-      return { ...publicSeat(seat), profileId, provider, modelId, connectionId, requestOptions, timeoutMs, memory, decisionRationale,
+      return { ...publicSeat({ ...seat, statsId: details?.statsId }), profileId, provider, modelId, connectionId, requestOptions, timeoutMs, memory, decisionRationale,
         ...(strategy ? { strategy: { version: 1 as const, prompt: strategy.prompt, createdAt: strategy.createdAt } } : {}),
       }
     })
@@ -80,7 +80,9 @@ export class MatchRecorder {
       config: redactor.seatReferences({
         mode: started.seats.some(seat => seat.type === "human") ? "human" : "spectator",
         seats: (mode === "full" ? seats : seats.map(publicSeat)).map(seat => ({
-          ...seat, name: redactor.text(seat.name).text, profileId: safe(seat.profileId), modelId: safe(seat.modelId),
+          ...seat, name: redactor.text(seat.name).text,
+          statsId: seat.statsId && !redactor.text(seat.statsId).redacted ? seat.statsId : undefined,
+          profileId: safe(seat.profileId), modelId: safe(seat.modelId),
           connectionId: safe(seat.connectionId), requestOptions: seat.requestOptions && redactor.parameters(seat.requestOptions),
           ...(seat.strategy ? { strategy: this.redactor.strategy(seat.strategy) } : {}),
         })),

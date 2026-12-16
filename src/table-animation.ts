@@ -9,6 +9,10 @@ export type { AnimationSpeed } from "./effects-config"
 export const animationLabel: Record<AnimationSpeed, string> = { normal: "Normal", fast: "Fast", off: "Off" }
 export const nextAnimationSpeed = (speed: AnimationSpeed): AnimationSpeed => speed === "normal" ? "fast" : speed === "fast" ? "off" : "normal"
 
+const flipMs = 200
+const staggerMs = 150
+const boardDuration = (count: number) => flipMs + (count - 1) * staggerMs
+
 type HoleCard = { readonly seatId: SeatId; readonly slot: number; readonly card: Card | null }
 type ChipEvent = Extract<VisibleGameEvent, { type: "blind-posted" | "uncalled-returned" }> | PublicAction
 type Settlement = Extract<VisibleGameEvent, { type: "hand-settled" }>
@@ -51,7 +55,7 @@ export function animationFor(
     }
     case "board-revealed":
       if (!effects.motion) return
-      return animate({ kind: "board", cards: event.cards, offset: view.hand?.board.length ?? 0 }, event.cards.length * 150)
+      return animate({ kind: "board", cards: event.cards, offset: view.hand?.board.length ?? 0 }, boardDuration(event.cards.length))
     case "blind-posted":
     case "action-taken":
     case "uncalled-returned": {
@@ -165,7 +169,9 @@ export function animatedBoardCard(frame: MotionFrame | null, slot: number, card:
   if (frame?.effect.kind === "board") {
     const index = slot - frame.effect.offset
     const reveal = frame.effect.cards[index]
-    const progress = frame.progress * frame.effect.cards.length - index
+    // Start each flop card while the preceding face is opening.
+    const elapsed = frame.progress * boardDuration(frame.effect.cards.length)
+    const progress = (elapsed - index * staggerMs) / flipMs
     if (reveal && progress > 0) return { card: reveal, flip: progress }
   }
   return { card, flip: 1 }

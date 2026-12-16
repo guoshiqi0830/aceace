@@ -16,6 +16,7 @@ export function Seat(props: {
   view: TableView
   hand: NonNullable<TableView["hand"]>
   compact: boolean
+  tall: boolean
   arena?: boolean
   thinking?: boolean
   identity?: SeatLabel
@@ -51,13 +52,27 @@ export function Seat(props: {
     if (entry?.action.type === "check" || win()) return colors.empty
     return folding() ? colors.panel : undefined
   }
-  const position = () => {
-    const { positions, dealerSeat } = props.hand
-    if (!positions) return props.player.seatId === dealerSeat ? "D/SB" : "BB"
-    const id = props.player.seatId
-    return [id === dealerSeat && "D", id === positions.smallBlindSeat && "SB", id === positions.bigBlindSeat && "BB"]
-      .filter(Boolean).join("/") || "·"
+  const dealer = () => props.player.seatId === props.hand.dealerSeat
+  const blind = () => {
+    const { positions } = props.hand
+    if (!positions) return dealer() ? "SB" : "BB"
+    if (props.player.seatId === positions.smallBlindSeat) return "SB"
+    if (props.player.seatId === positions.bigBlindSeat) return "BB"
   }
+  const position = () => (
+    <box flexDirection="row" gap={1} flexShrink={0} height={1} alignItems="center">
+      <Show when={dealer()}>
+        <text fg={colors.blackSuit} bg={colors.face} attributes={TextAttributes.BOLD}>
+          {props.compact ? "D" : " DEALER "}
+        </text>
+      </Show>
+      <Show when={blind()}>
+        {role => <text fg={colors.blackSuit} bg={role() === "SB" ? colors.mint : colors.sky} attributes={TextAttributes.BOLD}>
+          {props.compact ? role() : props.arena && dealer() ? ` ${role()} ` : role() === "SB" ? " SMALL BLIND " : " BIG BLIND "}
+        </text>}
+      </Show>
+    </box>
+  )
   const out = () => props.player.status === "eliminated"
   const folded = () => props.player.status === "folded"
   const avatar = () => avatarGlyph(props.identity?.avatarId ?? (props.featured ? "spade" : "bot"))
@@ -89,8 +104,8 @@ export function Seat(props: {
   const holeCards = () => (
     <Show when={!out() || props.player.cards.length > 0}>
       <box flexDirection="row" gap={1} flexShrink={0}>
-        <Card compact={props.compact} featured={props.featured} card={card(0).card} flip={card(0).flip} highlight={highlight(0)} dim={dimCards()} anchor={box => { props.anchors.cards[0] = box }} />
-        <Card compact={props.compact} featured={props.featured} card={card(1).card} flip={card(1).flip} highlight={highlight(1)} dim={dimCards()} anchor={box => { props.anchors.cards[1] = box }} />
+        <Card tall={props.tall} compact={props.compact} featured={props.featured} card={card(0).card} flip={card(0).flip} highlight={highlight(0)} dim={dimCards()} anchor={box => { props.anchors.cards[0] = box }} />
+        <Card tall={props.tall} compact={props.compact} featured={props.featured} card={card(1).card} flip={card(1).flip} highlight={highlight(1)} dim={dimCards()} anchor={box => { props.anchors.cards[1] = box }} />
       </box>
     </Show>
   )
@@ -106,7 +121,7 @@ export function Seat(props: {
 
   if (props.arena) return (
     <Show when={props.compact} fallback={
-      <box width="100%" alignItems="center" minWidth={0} height={6}
+      <box width="100%" alignItems="center" minWidth={0} height={props.tall ? 8 : 6}
         justifyContent="center" gap={0} backgroundColor={acting() ? colors.empty : undefined}
         flexDirection={props.lower ? "column-reverse" : "column"}>
         <box width="100%" alignItems="center" minWidth={0} ref={box => { props.anchors.label = box }}>
@@ -119,8 +134,9 @@ export function Seat(props: {
           <box flexDirection="row" gap={1} maxWidth="100%" ref={box => {
             props.anchors.chips = box; props.anchors.lower = props.lower === true
           }}>
-            <text fg={out() ? colors.dim : colors.ink} wrapMode="none" truncate>
-              {`${position()}  ${chips(animatedStack(props.motion, props.player))}${props.delta !== undefined ? ` (${signedChips(props.delta)})` : props.player.streetContribution ? ` · ${chips(props.player.streetContribution)} in` : ""}`}
+            {position()}
+            <text fg={out() ? colors.dim : colors.ink} minWidth={0} wrapMode="none" truncate>
+              {`${chips(animatedStack(props.motion, props.player))}${props.delta !== undefined ? ` (${signedChips(props.delta)})` : props.player.streetContribution ? ` · ${chips(props.player.streetContribution)} in` : ""}`}
             </text>
           </box>
           <text height={1} maxWidth="100%" fg={seatColor()} wrapMode="none" truncate>
@@ -133,16 +149,16 @@ export function Seat(props: {
       <box width="100%" height={1} minWidth={0} paddingX={1} flexDirection="row" alignItems="center"
         backgroundColor={acting() ? colors.empty : undefined}>
         {identity()}
-        <text flexBasis={18} minWidth={9} maxWidth={22} fg={seatColor()} wrapMode="none" truncate>{`${props.player.seatId} · ${props.name}`}</text>
-        <text width={5} paddingLeft={1} flexShrink={0} fg={colors.muted} wrapMode="none" truncate>{position()}</text>
-        <box flexBasis={13} minWidth={8} maxWidth={15} ref={box => {
+        <text flexGrow={1} flexBasis={12} minWidth={9} maxWidth={22} fg={seatColor()} wrapMode="none" truncate>{props.name}</text>
+        <box width={5} flexShrink={0} alignItems="center">{position()}</box>
+        <box flexGrow={1} flexBasis={8} minWidth={8} maxWidth={15} ref={box => {
           props.anchors.chips = box; props.anchors.lower = props.lower === true
         }}>
           <text fg={seatColor()} wrapMode="none" truncate>
             {`${chips(animatedStack(props.motion, props.player))}${props.delta !== undefined ? ` (${signedChips(props.delta)})` : props.player.streetContribution ? `/${chips(props.player.streetContribution)}` : ""}`}
           </text>
         </box>
-        <box flexGrow={1} flexBasis={13} minWidth={6}>
+        <box flexGrow={1} flexBasis={8} minWidth={6}>
           <box alignSelf="flex-start" maxWidth="100%" ref={box => { props.anchors.label = box }}>
             <text minWidth={0} maxWidth="100%" fg={seatColor()} wrapMode="none" truncate>
               {compactStatus()}
@@ -157,13 +173,13 @@ export function Seat(props: {
   return (
     <box alignItems="center" flexDirection={props.lower ? "column-reverse" : "column"} gap={props.compact ? 0 : 1}>
       <box alignItems="center">
-        <box flexDirection="row" gap={1} alignItems="center" ref={box => { props.anchors.label = box }}>
+        <box flexDirection="row" gap={1} maxWidth="100%" alignItems="center" ref={box => { props.anchors.label = box }}>
           {identity()}
           <text fg={folding() ? colors.dim : acting() || won() || win() || flash() ? colors.gold : accent()} attributes={TextAttributes.BOLD}
             maxWidth={props.compact ? badge().length > 9 ? 8 : 14 : 28} height={1} wrapMode="none" truncate>
             {props.name}
           </text>
-          <text fg={colors.muted} bg={colors.empty}>{` ${position()} `}</text>
+          {position()}
           <Show when={badge()}>
             <text fg={flashFill() === colors.gold || flashFill() === "#DFA760" || !flashFill() && (acting() || won()) ? colors.blackSuit : colors.ink}
               bg={flashFill() ?? (acting() || won() ? colors.gold : colors.panel)}>{` ${badge()} `}</text>

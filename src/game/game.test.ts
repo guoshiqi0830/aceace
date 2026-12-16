@@ -325,3 +325,26 @@ describe("controller and presentation", () => {
     expect(game.submitPlayer(oldTurn, { type: "call" })).toBe(false)
   })
 })
+
+test("manual play waits for a visible viewport and cancels stale AI requests", async () => {
+  const bot = new FakeAgent()
+  const game = controller(bot)
+  try {
+    game.startMatch()
+    presented(game)
+    expect(game.submitPlayer(turn(game), { type: "call" })).toBe(true)
+    game.setViewportAvailable(false)
+    presented(game)
+    expect(bot.requests).toHaveLength(0)
+    game.setViewportAvailable(true)
+    expect(bot.requests).toHaveLength(1)
+    game.setViewportAvailable(false)
+    expect(bot.requests[0].signal.aborted).toBe(true)
+    bot.requests[0].reply({ type: "fold" })
+    await Promise.resolve()
+    expect(game.getState()).toMatchObject({ phase: "agent", thinking: false, playback: "manual" })
+    game.setViewportAvailable(true)
+    expect(bot.requests).toHaveLength(2)
+    expect(bot.requests[1].observation).toEqual(bot.requests[0].observation)
+  } finally { game.exit() }
+})
