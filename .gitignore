@@ -5,3 +5,6 @@ node_modules/
 /aceace.json.damaged-*.bak
 /.aceace/
 /matches/
+.env
+.env.*
+!.env.example

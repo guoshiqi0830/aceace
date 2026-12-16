@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import example from "../../examples/strategy-lab.json"
@@ -62,12 +62,17 @@ test("offline lab preserves the leaderboard and budget across interrupted, resum
     await runBenchmark(spec, path, { signal: stop.signal, onComplete: n => { if (n === 5) stop.abort() } })
     const partial = await runLab(path, "Amber", "Blue")
     expect(partial).toMatchObject({ completed: 5, includedMatches: 3, excludedMatches: 2 })
+    const oldCsv = file("lab.csv")
     const full = await runBenchmark(spec, path, { resume: true })
+    expect(JSON.parse(file("lab.stale.json"))).toEqual(partial)
+    expect(file("lab.stale.csv")).toBe(oldCsv)
+    for (const name of ["lab.json", "lab.csv"]) expect(() => file(name)).toThrow()
     expect(full.completed).toBe(10)
     const original = ["state.json", "summary.json", "leaderboard.csv"].map(file)
     const report = await runLab(path, "Amber", "Blue")
     expect(["state.json", "summary.json", "leaderboard.csv"].map(file)).toEqual(original)
     expect(report).toMatchObject({ completed: 10, includedMatches: 9, excludedMatches: 1 })
+    await runBenchmark(spec, path, { resume: true })
     expect(JSON.parse(file("lab.json"))).toEqual(report)
     expect(file("lab.csv").trim().split("\n")).toHaveLength(2)
     expect(file("lab.json") + file("lab.csv")).not.toMatch(/secret-deck-seed|local-bot|Coral|profileId|matchId|fingerprint/)
@@ -75,6 +80,32 @@ test("offline lab preserves the leaderboard and budget across interrupted, resum
     await runBenchmark({ ...spec, concurrency: 3 }, parallel)
     expect(await runLab(parallel, "Amber", "Blue")).toEqual(report)
     expect(await runLab(path, "Amber", "Blue")).toEqual(report)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test("a failed Lab archive retries even when the final match is already committed", async () => {
+  const root = mkdtempSync(join(tmpdir(), "aceace-archive-"))
+  const spec: Experiment = { ...example, version: 1, maxHands: 1, matches: 2, concurrency: 1 }
+  const stop = new AbortController()
+  const file = (name: string) => readFileSync(join(root, name), "utf8")
+  try {
+    await runBenchmark(spec, root, { signal: stop.signal, onComplete: () => stop.abort() })
+    const report = await runLab(root, "Amber", "Blue")
+    const csv = file("lab.csv")
+    const blocked = join(root, "lab.stale.csv")
+    mkdirSync(blocked)
+    const resume = () => runBenchmark(spec, root, { resume: true })
+    await expect(resume()).rejects.toThrow("Lab")
+    const committed = file("results/1.json")
+    expect(JSON.parse(file("summary.json")).completed).toBe(1)
+    rmSync(blocked, { recursive: true })
+    const full = await resume()
+    expect(full.completed).toBe(2)
+    expect(full.matches[1].matchId).toBe(JSON.parse(committed).result.matchId)
+    expect(file("results/1.json")).toBe(committed)
+    expect(JSON.parse(file("lab.stale.json"))).toEqual(report)
+    expect(file("lab.stale.csv")).toBe(csv)
+    expect(() => file("lab.csv")).toThrow()
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 

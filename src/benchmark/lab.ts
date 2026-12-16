@@ -1,3 +1,4 @@
+import { lstatSync, renameSync } from "node:fs"
 import { join } from "node:path"
 import { cell } from "../analytics/export"
 import { random } from "../random"
@@ -71,6 +72,18 @@ export function compareStrategies(matches: readonly Observation[], roster: Ident
     bootstrapSeed: seed, ...interval,
     uncertainty: groups.length < 10 ? "insufficient-groups"
       : interval.low95! <= 0 && interval.high95! >= 0 ? "includes-zero" : "excludes-zero",
+  }
+}
+
+// Retry each file independently under run.lock after committing the result.
+export function invalidateLab(root: string) {
+  for (const ext of ["json", "csv"]) {
+    const path = join(root, "lab." + ext)
+    try {
+      if (lstatSync(path, { throwIfNoEntry: false })) renameSync(path, join(root, "lab.stale." + ext))
+    } catch (cause) {
+      throw Error("Cannot archive lab." + ext + ". Results are saved. Fix the Lab archive and retry --resume.", { cause })
+    }
   }
 }
 

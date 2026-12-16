@@ -1,337 +1,67 @@
 # AceAce
 
-AceAce 是一款支持 2～6 人的终端无限注德州扑克。默认每席以 1,000 虚拟筹码开赛，小盲和大盲为 5/10。大厅的 **Play** 用于人机对战，**Watch** 用于 AI 对战观战。每个 AI 座位可以选择内置 Local Bot 或一个玩家档案。
+**English** · [简体中文](README.zh-CN.md) · [User guide](docs/guide.md)
 
-## 启动
+> A terminal Texas Hold'em arena for humans and AI agents.
 
-安装 Bun 后，在仓库目录的交互式终端中运行：
+Play against local bots, inspect AI decisions, replay hands, and benchmark competing strategies — all in your terminal.
+
+![A three-player hand in AceAce. You are on the button with 10♥ 8♠, facing a call of 10 into a pot of 15.](docs/play.png)
+
+## Quick Start
+
+Install [Git](https://git-scm.com/downloads) and [Bun](https://bun.sh/) 1.4.5 or later. Run these commands in an interactive terminal.
 
 ```sh
+git clone https://github.com/guoshiqi0830/aceace.git
+cd aceace
 bun install
 bun run start
 ```
 
-内置 Bot 支持离线对战。在大厅用 `↑`、`↓` 或 `Tab` 选字段，`←`、`→` 切换菜单和玩家档案，`Enter` 确认。编辑开局选项时按 `Esc` 回到菜单，在菜单上再按一次退出。AI 观战默认最多 20 手，人机默认不限。上限可填正整数或留空。只有已结算的手牌计数，比赛结束时会显示最终筹码和结束原因。
+**Press `Enter` to play your first hand.** Tables support 2–6 players. The default opponent is a Local Bot. You can play, watch, and run local experiments offline without an API key.
 
-在大厅选中 **Blinds**（盲注）或 **Stack each**（每人初始筹码），用 `←/→` 切换预设，或按 `E` 自定义。盲注按小盲/大盲输入，例如 `10/25`，筹码输入整数，例如 `2500`。数值必须为正整数，小盲须小于大盲。按 `Enter` 应用，`Esc` 取消，再按 `Enter` 开赛。筹码旁的 BB 表示初始筹码相当于多少个大盲。Play 和 Watch 共用最近一次成功开局的数值，保存在 `.aceace/stakes.json`，目录不可写时仅在本次运行中保留。
-
-推荐使用支持 UTF-8 和 ANSI 颜色的交互式终端。看不到完整牌桌时，可先将窗口调到 120×40。若终端无法正确显示头像字符，设置 `ACEACE_ASCII_AVATARS=1`。程序退出后若终端没有恢复输入回显，可在原终端运行 `stty sane`，再运行 `reset`。
-
-## Settings 与配置迁移
-
-从大厅选 **Settings** 并按 `Enter`。用 `Tab` 切换 General、Models、Players、Configuration，方向键选行，`Enter` 编辑。编辑多行策略时，`Enter` 换行，`F2` 应用字段。再次按 `F2` 将档案应用到草稿，回到列表后按 `F2` 保存配置。退出有改动的草稿时，界面会提示保存、放弃或继续编辑。
-
-统一配置默认是仓库根目录的 `aceace.json`，可通过 `ACEACE_CONFIG_FILE` 指定路径。文件存在时优先使用。文件缺失时，从 `ACEACE_MODELS_FILE` 或 `models.json` 读取模型，并从 `ACEACE_EFFECTS_FILE` 或 `effects.json` 读取特效。每个旧模型会生成一个同名玩家档案，原策略移入档案。首次保存会写入统一配置，旧文件仍可单独编辑和使用。配置发生外部改动时，在 Configuration 中重载后再保存。 [统一配置示例](aceace.example.json) · [旧模型格式](models.example.json) · [旧特效格式](effects.example.json)
-
-字段无效时，保存前会要求确认。JSON 损坏时，可显式重建，原始字节会备份到同目录的 `aceace.json.damaged-*.bak`。备份可能包含旧文件中的任何内容，请按原文件的敏感程度保管。版本不兼容或文件无法读取时，仍可离线开赛，原文件禁止覆盖。保存使用同目录临时文件、文件同步和原子提交，并在提交前以 SHA-256 核对磁盘版本。其他进程若正好在最后一次核对后写入，仍有可能发生竞争。
-
-`models` 保存连接和推理参数，`players` 保存显示名称、`modelId`、可选的多行 `strategyPrompt` 和记忆设置。多个档案可引用同一个模型。内置 Local Bot 随时可选，手工定义的离线档案使用 `"modelId": null`，采用固定策略。General 可调整 `game.effects` 和 `human.name`。开赛会为每个座位复制所选档案和连接设置。
-
-### 跨手牌记忆
-
-外部玩家档案默认回看最近 5 手，跨手记忆 JSON 的默认上限为 8,000 字符，使用序列化字符串长度。可在 Settings 的 Players 编辑 Memory、Recent hands 和 Opponent stats。把 `memory.enabled` 设为 `false` 会继续使用原有请求格式；把 `memory.recentHands` 设为 `0` 可只保留进度和启用的公开统计。`memory.maxHistoryChars` 可在 JSON 中设为 128–50,000。开赛锁定每个座位的设置，下一场重新积累历史。牌桌的 `Mem N` 表示最近一次决策带了 N 手历史，`Mem off` 表示该座位已关闭记忆。
-
-首手沿用原有请求格式。之后记忆可包含已结算手牌的己方底牌、公开行动、公共牌、摊牌和结果。先用明确的字段生成结构化摘要，再从最早的手牌开始省略。当前观察、合法动作和完整的本手行动历史独立于这个预算。
-
-公开统计累计所有已结算手牌。VPIP 和 PFR 分母为该座位实际参与的手数，分别统计翻牌前主动投入和加注，强制盲注不计入 VPIP。Fold to Raise 按座位对同街最新一次加注的首次回应计一次机会，其他人的跟注不影响机会，无样本时省略。Showdown Count 只统计该座位公开摊牌的手数。All-in Count 统计通过动作或盲注用尽筹码的手数。
-
-### 多人比赛
-
-在 **Play** 或 **Watch** 中选中 Players，用 `←` / `→` 设置 2～6 人，再逐席选择 AI 档案。Play 固定一个人类座位。 `L` 将当前比赛的 AI 座位填为 Local Bot，`R` 从可用档案中随机填入，缺少凭据或登录不可用的模型会跳过。同一档案可分配给多个座位，每个座位使用独立 Agent。大厅会记住本次程序运行中的选择。
-
-多人牌桌在 94×29 及以上使用环形布局。紧凑布局最小宽度为 52 列，3～4 人需要 19 行，5～6 人需要 20 行。底池区域显示实际投入，按 `D` 查看分层金额、暂定资格和假设跟注后的投入。结算后同一面板显示主池、边池、各席分配及净结果。人类淘汰后按 `Enter` 进入暂停的观战，或按 `B` 结束比赛。
-
-头像和颜色在 Settings 的 General 与 Players 中设置。JSON 中用 `avatarId` 和 `accentColor` 选预设。旧配置会使用默认身份。终端图案显示异常时可用 `ACEACE_ASCII_AVATARS=1 bun run start`。比赛开始后，各席保留开赛时的头像、配色和名称。 [配置示例](aceace.example.json)
-
-多人比赛支持 Public、Full 和 Off，可从大厅 History 打开记录。内存历史、模型记忆和实时 Inspector 独立于磁盘录制。
-
-### AI Inspector
-
-在 Watch 牌桌按 `I` 打开 Inspector。正在等待的请求会取消，已提交的行动继续保留。界面默认选中最近完成的决策。按 `Esc` 返回，牌桌保持暂停，按 `P` 继续或 `S` 单步。Play 界面没有私有决策入口。
-
-| 界面 | 操作 |
+| From the lobby | Try this |
 | --- | --- |
-| Analysis | 查看候选动作、实际提交动作、耗时、Token、失败状态和模型已返回的解释 |
-| Context | 查看该次请求的底牌、公共牌、行动历史、记忆、实际策略和模型参数。按 `V` 切换结构化或原始文本，按 `C` 复制记录的协议与输入 |
-| History | 用 `↑↓` 或 `PgUp/PgDn` 浏览该座位的决策，包括取消和兜底。按 `Enter` 查看选中决策 |
-| Prompt | 查看当前策略和所选请求的版本。按 `E` 编辑当前多行策略，`F2` 应用，`Esc` 放弃草稿。用 `[` / `]` 浏览版本，按 `R` 确认恢复旧策略 |
+| **Play** | Press `Enter`. Use `C` to check or call, `R` to bet or raise, and `F` to fold. |
+| **Watch** | Press `→` then `Enter`. Pause with `P`, step one action with `S`, or open [AI Inspector](docs/guide.md#ai-inspector) with `I`. |
+| **History** | Choose a saved match. Press `Enter` for details, then `Enter` again to replay. Press `E` before an action to explore equity and pot odds. |
+| **Lab** | Press `N`, then `S` to review the default six-match experiment. Press `Enter` to run it with two Local Bots. |
 
-`Tab` 切换界面，`←/→` 切换座位，长文本可用方向键或翻页键滚动。复制使用终端的 OSC 52，需要终端许可。Inspector 可切换每个 AI 座位并查看私有上下文，淘汰座位的决策和策略版本可读，参赛模型继续只接收自己座位的观察和记忆。
+Use `←` and `→` to switch menus and `↑` and `↓` to select fields. Try 120×40 to start. For a side-by-side action log at larger tables, use at least 124 columns. See [table controls](docs/guide.md#table-controls) for shortcuts and minimum sizes.
 
-策略为每场比赛的每个座位从 v1 起独立编号。应用编辑或恢复旧策略都会追加版本，只影响该座位的后续请求。本场已提交的动作及原玩家档案保持原样。Local Bot 使用固定策略。Inspector 展示已收到的模型理由及供应商可用的摘要，等待中显示请求编号与耗时。
+## Compare two strategies
 
-策略按确认的文本发送，已知认证凭据出现在策略中时会拒绝开赛或应用。脱敏副本用于记录和展示，恢复策略时使用本场保留的原文。若当前策略的展示副本经过脱敏，`E` 打开完整替换编辑器。
-
-### 历史比赛与回放
-
-从大厅选 **History**，用方向键或翻页键浏览，按 `R` 刷新。列表按开始时间排序，从元数据展示人数、模式、结果和录制状态。详情显示版本、座位身份及已确认结果。按 `Enter` 查看详情并校验事件，再按一次进入回放。损坏记录只展示可验证的前缀，未知版本显示原因。仍标记 Running 的记录可能正在写入，可按 `R` 重新校验。
-
-| 回放按键 | 行为 |
-| --- | --- |
-| `P` / 空格 | 播放或暂停 |
-| `S` / `→`、`←` | 前进一步、后退一步 |
-| `[` / `]` | 上一手、下一手 |
-| `R`、`M` | 回到开始、切换动画速度 |
-| `I`、`H`、`D` | 只读 Inspector、行动日志、V2 底池详情。底池详情用方向键或翻页键滚动 |
-| `E` | 暂停并查看 Equity 与底池赔率，按 `E` 或 `Esc` 关闭 |
-| `O` | Full 记录在正常视角和全知视角之间切换 |
-| `Esc` | 从回放返回列表，也可关闭当前详情面板 |
-
-回放全程离线，从已校验的历史事件重建牌桌。每一步是一手的开始或一个行动及其直接引发的事件，模型等待时间只作为决策数据展示。Full 默认按当时的公开视角播放，按 `O` 只显示当前手已发出的底牌。Public 始终遵循公开视角。回放 Inspector 默认查看当前位置的决策，History 可查看截至此处存档的尝试和取消记录。Full 可看实际请求、对手记忆、投入层、策略版本、耗时及可用 Token 用量。Public 牌桌保留行动来源和 fallback 标识。
-
-#### Iteration 13 · 回放 Equity 与底池赔率
-
-在回放里停在要分析的行动**之前**，按 `E`。面板按当前画面的可见信息估算各席在摊牌时能分到的底池比例。折叠的长行可用上下键或翻页键滚动。按 `S` 或 `→` 前进一步，按 `P` 或空格恢复播放。切手、步进、播放、切换视角和退出面板都会取消当前计算。
-
-- **范围假设**。假设仍在争池的玩家都看到摊牌，不再弃牌或加注。未知底牌与剩余公共牌从未见牌中均匀、无放回地抽取，不根据下注推断牌力。已经看见的弃牌会从牌堆排除。平局按同分人数均分，不计奇数筹码的座位优先权。
-- **样本数**。底牌全部隐藏时，各席在此假设下对称，直接显示 1 / 争池人数和 0 个样本。底牌和河牌均已知时直接比较一次。其他情况用独立固定种子模拟 1,000 次，结果可复现，仍有抽样误差。面板不读取未来公共牌、其他视角的底牌或实验发牌种子。Full 录像按 `O` 后可重新按 `E` 分析当时已经发出的可见底牌。
-- **底池赔率**。显示当前行动者的跟注成本和盈亏平衡 Equity，计算为跟注额 /（当前底池 + 跟注额）。例如底池 15，需补 5，临界值为 25%。不计未来下注、抽水或其他玩家后续补入的筹码。无需跟注时不显示临界值。可能形成边池、短码无法覆盖当前投入、牌局已因弃牌结束或资料不完整时，面板说明不可用原因。
-
-### Iteration 11 · 单场报告
-
-比赛结束后按 `T` 打开报告。关闭录制也可以查看，离开比赛后不再保留。要查看历史报告，从 History 打开比赛详情，等事件校验完成后按 `T`。报告需要至少一手已结算的牌。未完赛、损坏和中断记录仅统计已校验且已结算的手牌，标题标注 Settled hands only，时长截至最后一手结算。
-
-| 页签 | 内容与操作 |
-| --- | --- |
-| `1` Overview | 结算排名、筹码、净收益、BB/100、VPIP 和 PFR。按 `P` 回放最大底池，按 `W` 回放单席净赢最多的一手。并列时取最早一手。 |
-| `2` Players | 每席实际参与手数及行为统计。用 `↑↓`、`PgUp/PgDn` 滚动。 |
-| `3` Graph | 从开局到逐手结算的累计收益。用 `←/→` 在全桌和单人之间切换，`U` 切换净收益（BB）与剩余筹码。Max DD 为从历史峰值到后续低点的最大跌幅，单位随曲线切换。 |
-| `4` AI | 各 AI 座位的响应时间、失败和兜底情况、Token 用量。没有统计机会或数据不可用时显示 —。 |
-| `5` Replay | 按底池从大到小列出已结算手牌。选中后按 `Enter` 从该手开始回放，`Esc` 返回报告。 |
-
-`Tab` / `Shift+Tab` 切换页签，`Esc` 退出报告。当前比赛的报告回放使用公开视角，历史回放遵循该录像的权限。按 `X` 将每席一行的汇总 CSV 写入 `~/.aceace/reports/`，文件权限为 0600。比例字段为 0～1 的数值，缺失数据留空，时间单位为毫秒。不导出底牌、请求文本、策略和认证信息。
-
-#### 统计口径
-
-- 自己实际参与的手牌才计入 Hands，淘汰后曲线保持不变。Net BB 为净赢筹码除以本场大盲，BB/100 为 Net BB × 100 ÷ Hands。最大底池取退还未跟注金额后的合计，最大净赢按单席结算后与手牌开始时的筹码差计算。
-- VPIP 和 PFR 的分母为参与手数。翻牌前主动投入、加注分别按手计一次，强制盲注不算主动投入。All-in 按筹码投入至零的手数统计，包括强制盲注全下。
-- Fold to raise 按各街实际面对加注的行动次数统计，开注不算加注。3Bet 按翻牌前面对第一次加注且有再加注资格的机会统计，包括合法的短码再加注。AF 为翻牌后下注和加注次数之和除以跟注次数。只有攻击动作没有跟注时为 ∞，两者都没有时为 —。
-- WTSD 为看到翻牌后进入摊牌的比例，包含翻牌前全下后发完公共牌的玩家。W$SD 为摊牌中分到正数筹码的比例。主池、边池或平分底池的任何正数派彩都算一次获胜，每席每手最多记一次，即使该手净收益为负。退回未跟注筹码不算获胜。
-- Decisions 统计全部实际行动。AI 按已提交的 AI 行动统计，取消后重试不重复计数。Error 包含超时、服务错误、解析失败和非法行动。P50、P95 使用最近秩法。Token 优先取服务商总量，否则用输入加输出。某项计数有缺失时该项不报部分合计，每百手按该席实际参与手数折算。
-- 赛后实时报告可以使用内存中的决策统计。Public 录像可统计决策和兜底次数、兜底率，无法恢复响应时间、具体错误和 Token。Full 也仅展示确实存在的数据。
-
-### Iteration 12 · AI Benchmark
-
-在项目根目录用 Bun 跑[离线示例](examples/benchmark.json)。示例使用三个 Local Bot、六场比赛、每场最多十手，无需凭据。第二条命令复核已完成的录像并重建汇总。
-
-```sh
-bun run benchmark examples/benchmark.json
-bun run benchmark examples/benchmark.json --resume
-```
-
-复制示例并更改 `id` 即可创建新实验。实验 JSON 的字段如下。
-
-| 字段 | 用途 |
-| --- | --- |
-| `version`、`id`、`seed` | 版本固定为 1，实验 ID 用于输出目录，非空字符串种子控制牌序与本地机器人 |
-| `matches`、`maxHands` | 场数、单场手数上限。只剩一名玩家时提前结束 |
-| `stack`、`blinds` | 每席起始筹码和大小盲，例如 `1000` 和 `{"small":5,"big":10}` |
-| `players` | 2～6 个参赛项，每项填写唯一公开别名 `alias`、本地档案 `profileId` 和公开版本标签 `strategyVersion` |
-| `concurrency` | 1～32 场并行，每场同时最多一个模型请求 |
-| `maxRequests`、`maxTokens` | 整个实验共享的 HTTP 请求数和 Token 预算，0 禁止发送，Local Bot 不占额度 |
-| `maxOutputTokens` | 单次回复的上限，覆盖连接中的 `max_tokens` 或 `max_completion_tokens` |
-
-每 N 场为一组，N 是参赛人数。每场循环换座一位，同组同一手使用相同洗牌顺序，下一组换牌序。建议场数取 N 的整数倍。淘汰和行动差异会改变实际发牌。Local Bot 的随机流按组和参赛项分开，串行与并行可复现同样的牌局。时间、录像 UUID 和外部模型输出不保证一致。公开种子可以推算底牌，分享录像时请保密实验文件和种子。
-
-**接入 HTTP 档案**时，先在 AceAce 配置中保存 OpenAI 兼容连接和玩家档案，凭据沿用环境变量。复制示例到 `.aceace/trial.json`，更改实验 ID，将一个参赛项改成例如 `{"alias":"A","profileId":"my-player","strategyVersion":"v2"}`，再设置有限预算。只有显式运行 `bun run benchmark .aceace/trial.json --allow-http` 才会向模型发送请求，可能产生费用。首版不支持 Codex CLI 和会话临时密钥，连接的 requestOptions 仅支持 temperature、top_p、seed、max_tokens 和 max_completion_tokens。版本标签只用于分组，策略来自档案。比较不同策略时分别建档。
-
-**输出**保存在 `.aceace/benchmarks/<id>/`。
-
-- `summary.json` 和 `leaderboard.csv` 按 BB/100 降序排列，同分再看净 BB。每个别名单独统计，同一档案在实验内共用 P1、P2 等代号。不同实验的代号不可直接关联。输出不写入原始档案 ID、模型名称、提示词、凭据和完整牌序。请为实验 ID、别名和版本选择不敏感的标签。
-- `matches/<uuid>/` 为每次开赛的独立 Public 录像。可用 `ACEACE_MATCHES_DIR=.aceace/benchmarks/local-demo/matches bun start` 在 History 中查看。每个通过校验的完赛结果写入 `results/<场次序号>.json`，保留原始计数和耗时样本。比率按合计分子、分母计算，BB/100 使用实际参与手数，P50/P95 从合并样本计算。缺失数据在 JSON 中为 null，在 CSV 中留空。
-- `requests` 包含中断场次的 HTTP 发送尝试，无法保证服务端已收到。`actions` 仅计入已完赛的提交动作，含兜底和本地动作。榜单 Token 统计仅对应这些动作。核对实验预算请看 `reportedTokens`、`reservedTokens` 和 `unconfirmedRequests`。
-
-**预算与恢复**。每次发送前按请求体 UTF-8 字节数加 256 和输出上限预留 Token，先持久化再发送，收到 usage 后换成报告值。额度不足、用量未知或超出预留时停止实验。未知用量保留预留额。预留可能使实验提前停止，服务商的分词、隐藏开销或超限回复也可能使实际消耗超过估算。硬性费用限制请在服务商侧设置。
-
-按 Ctrl+C 或发送 SIGTERM 可停止并落盘。用相同命令追加 `--resume`，可以调整并发、总请求和 Token 预算。恢复沿用 `state.json` 的已用额度，核对实验、档案和策略指纹，跳过已提交的场次。新实验按递归排序的 JSON 对象键计算指纹，数组顺序仍有意义。旧检查点可使用原始配置或仅交换大小盲键序恢复，首次成功校验后会升级指纹。其他键序若已更改，首次升级可能需要恢复原顺序。座位脱敏后仍按录像座次轮换。旧结果若缺失或错配参赛项，会提示 `Invalid seat mapping` 并停止，请保留原目录并用新实验 ID 重跑。未提交场次从头重跑，可能再次发送请求。并发耗尽预算时会取消其他在途对局。不要删除结果或单独重置预算。异常强杀后若残留 `run.lock`，先确认其中 PID 对应的实验已退出，再移除该锁。退出码 `0` 表示完成，`2` 表示操作中断或达到请求、Token 上限，`1` 表示运行或数据错误。
-
-### Iteration 14 · Strategy Lab
-
-用两个公开别名对比同一实验的参赛项。以下[离线示例](examples/strategy-lab.json)使用三个 Local Bot，故意安排 31 场来演示残组处理。两位机器人使用相同策略，结果仅演示统计流程。
+Run the [offline example](examples/strategy-lab.json) from the repository root. The first command plays 31 matches. The second compares two entries using the saved results.
 
 ```sh
 bun run benchmark examples/strategy-lab.json
 bun run lab lab-demo Amber Blue
 ```
 
-已有 Benchmark 结果可直接运行第二条命令，依次传入实验 ID、A 别名和 B 别名，区分大小写。Lab 只读取已保存的汇总、检查点、结果和录像，无需原实验配置或模型凭据，不会继续开赛或请求模型。请等 Benchmark 退出后再分析。正常中断后可先分析已有完整组，之后用 Benchmark 的 `--resume` 续跑，再运行 Lab 更新对照。仅分析已有数据时无需执行 `--resume`。
+Three bots rotate through all three seats. Strategy Lab compares only complete rotations, so it uses 30 matches and excludes the last one. Amber finishes **16.86 big blinds per 100 hands behind Blue**, but the 95% interval spans zero. Both bots use the same strategy. This example shows why a difference on the leaderboard alone can be misleading.
 
-- **配对范围**。N 人桌按原始场次序号从 0 开始，每连续 N 场构成一组。组内所有座次都已完赛且通过校验才纳入，不跨过空缺拼组。原始 `leaderboard.csv` 和 `summary.json` 继续包含所有已完成场次。Lab 另存 `lab.json` 和 `lab.csv` 至同一目录，后一次比较覆盖这两个文件。`excludedMatches` 只统计残组中已经完赛的场次，未完成场次另由 `planned - completed` 得到。
-- **收益差**。分别用各自累计净 BB 除以实际参与手数，再乘 100。报告中的 `deltaBB100` 等于 A 的 BB/100 减去 B 的 BB/100。示例纳入 10 组、30 场，排除 1 场。Amber 参与 119 手，Blue 参与 120 手，差值约为 −16.86 BB/100。
-- **不确定性**。使用固定抽样种子 `paired-rotation-v1`，每轮有放回地抽取与原完整组数相同的组，两席使用同一组抽样结果，重新累计净收益和手数。将 5,000 轮差值排序，从两端按相同权重线性插值，取第 2.5 和 97.5 百分位作为 95% 区间。交换 A、B 后端点互换并取反，是否包含零的结论保持一致。示例区间约为 [−173.13, 107.84]，包含 0，无法区分优劣。没有完整组时差值留空，仅一组时不报区间。少于 10 组统一标记 `insufficient-groups`，这是提示样本偏少的经验阈值。区间依赖不同换座组近似独立的假设，不能消除中途停止或对手选择带来的偏差。
+Open **Lab → lab-demo** to browse the results, or find `lab.json` and `lab.csv` in `.aceace/benchmarks/lab-demo/`. To verify an existing run or continue an interrupted one, add `--resume` to the benchmark command. For a new run, copy the example and change its `id`.
 
-### Iteration 15 · 大厅实验浏览
+[Configure a benchmark](docs/guide.md#ai-benchmark) · [Interpret a comparison](docs/guide.md#reading-a-comparison) · [Recover a run](docs/guide.md#budgets-and-recovery)
 
-在大厅选 **Lab** 并按 `Enter`。默认浏览 `.aceace/benchmarks/`，设置 `ACEACE_BENCHMARKS_DIR` 可统一指定大厅、Benchmark 和 Lab CLI 的实验根目录。只想查看离线示例时，先跑一次上文的 `bun run benchmark examples/strategy-lab.json`，然后执行 `bun start` 进入大厅。
+## Play with a model
 
-| 位置 | 操作 |
-| --- | --- |
-| 实验列表 | 用上下键或翻页键选择实验，查看完成场数与计划场数。按 `Enter` 验证录像和结果，打开排行榜 |
-| 排行榜 | 上下键选择公开别名，按 `Enter` 固定 A，再选不同的 B 并按 `Enter`。窄屏显示排名、手数与 BB/100，宽屏另列净 BB、VPIP 和 PFR |
-| A/B 对照 | 查看完整组、残组、排除场次、收益差、95% 区间和不确定性。按 `R` 用相同的两个别名重新计算 |
-| 各页面 | `R` 刷新，`Esc` 取消读取、取消选取或逐级返回。建议至少 42×18 |
+1. In **Settings → Models**, add an OpenAI-compatible connection. For an API key, enter the name of an environment variable or use a session key.
+2. In **Players**, create a profile linked to that model. Use `F2` to apply the strategy, apply the profile, and finally save from the list. To compare two strategies on one model, create two profiles.
+3. Assign the profile to a seat in **Watch**. After a decision, press `I` to compare the proposed and committed actions. Use `Tab` to explore the request context, history, and strategy versions.
 
-浏览列表、排行榜及对照时只读，不创建目录或锁，不启动对局，不发送模型请求，也不写入或读取 `lab.json`、`lab.csv`。排行榜覆盖所有已完赛场次，A/B 对照只纳入完整换座组。恢复实验后按 `R` 刷新，选择 B 确认比较时也会重新读取结果。存在 `run.lock` 时列表显示 Running，待任务退出后刷新。若文件在读取期间变化或校验失败，大厅会停止本次比较。
+**External requests may incur charges.** Connection tests also send a request. HTTP benchmarks use environment credentials and require `--allow-http` in the CLI or `Y` in Lab. Set request and token budgets before starting. For a hard spending limit, use your provider’s controls.
 
-新检查点在校验范围内保存实验 ID、场数和有序参赛信息的摘要。Lab 会核对公开别名、策略版本、档案代号与座次。旧结果结合录像中未被脱敏的名称、重新计算的排名和原榜单验证，遇到冲突拒绝比较。旧文件若缺少独立的身份依据，无法证明所有字段都未被同步修改。文件校验不认证来源。
+**Keep private data local.** Public recordings are the default. Full recordings can include hole cards, prompts, and model responses. Review recordings before sharing and keep experiment seeds private.
 
-### Iteration 16 · 从 Lab 运行实验
+[Example configuration](aceace.example.json) · [Model connections and credentials](docs/guide.md#model-connections) · [Recording and privacy](docs/guide.md#local-match-recordings)
 
-进入大厅 **Lab** 后，在实验列表按 `N` 新建，或选中未完成的实验按 `U` 恢复。只有明确启动才写入实验目录。直接按 `Enter` 查看已有实验仍是只读操作。
-
-| 操作 | 按键与行为 |
-| --- | --- |
-| 新建离线实验 | 默认使用两个 Local Bot，6 场，每场最多 10 手。按 `N`、`S`、`Enter` 可直接运行，不需要模型或凭据 |
-| 编辑参数 | 上下键选字段，左右键调整人数或切换玩家档案。`Enter` 输入新值，再按 `Enter` 应用。可编辑实验 ID、场数、手数、并发数、筹码、盲注、公开别名和版本 |
-| 确认 | `S` 打开确认页，`Esc` 返回。离线实验按 `Enter` 启动。实验 ID 已存在时不能新建覆盖 |
-| 运行与停止 | 运行页显示已完成场数、HTTP 请求、已报告与预留 Token。按 `X` 或 `Esc` 停止，等待写入完成。正常退出会取消在途请求并等待落盘。完赛后自动打开排行榜 |
-| 恢复 | 列表选中实验按 `U`，可调整并发与 HTTP 总预算，再按 `S` 核对。重新验证已完成场次，保留已用额度。验证期间取消会保留原汇总、预算及配置 |
-
-**HTTP 可能产生费用。** 切换到 OpenAI 兼容的 HTTP 档案后，需手动设置 Requests 与 Tokens 总上限。默认均为 0，单次 Output cap 默认为 512。确认页显示总上限、已有消耗和预留。启动及每次恢复都必须单独按 `Y` 授权 HTTP，按 `Enter` 不会发送请求。沿用 Benchmark 的环境变量凭据、请求选项和 Token 预留规则，不支持 Codex CLI 和会话临时密钥。浏览器仅从校验后的检查点取预算，汇总与检查点用量冲突时拒绝显示对照。
-
-**私有恢复配置。** 大厅创建的实验将 `experiment.json` 以仅当前用户可读写的权限保存到实验目录。文件包含自动生成的发牌种子、档案 ID、公开别名、版本、牌局设置和预算，不保存密钥、模型连接、策略正文或 HTTP 授权。请勿公开此文件。恢复时从当前配置加载档案，实验指纹不匹配时会停止。原有 CLI 实验没有此文件时，请使用原始 JSON 从 CLI 恢复。大厅创建的实验也可从 CLI 恢复，例如将实验 ID 设为 `my-run` 后执行以下命令。
-
-```sh
-bun run benchmark .aceace/benchmarks/my-run/experiment.json --resume
-```
-
-上例用于离线实验。HTTP 实验仍需显式添加 `--allow-http`。中断后未提交的场次将重新开始，先前发送的请求仍计入预算。
-
-### Iteration 17 · 确认与稳定性验收
-
-按 `S` 后请核对每位参赛者的别名、档案和版本。HTTP 档案还会显示模型及服务地址的协议、主机和端口，省略路径、查询参数、凭据和策略正文。长列表用 `↓` / `PageDown` 继续，`↑` / `PageUp` 返回。预算集中在最后一页，只有该页实际显示后才接受 `Y`。同一帧连按 `S`、`Y` 不会发出请求。重新进入、恢复或调整窗口大小后需重新核对。
-
-最后一场已写入结果时，在进度回调中取消仍算 `Complete`，CLI 返回 `0`。Lab 仅对 `Partial` 显示恢复提示。若同时发生录像、数据校验或预算写入错误，仍会报告失败。
-
-以下两条命令分别验证运行与恢复、反复打开与关闭 Lab。去掉 `--long` 可将运行测试缩短到 10 轮。
-
-```sh
-bun src/benchmark/stability.ts --long
-bun test src/experiment-browser.test.tsx -t 'repeated Lab'
-```
-
-在 macOS arm64、Bun 1.4.5 上，预热后跑 50 轮，每轮各 12 场 Local Bot 和回环 Mock，最多 4 场并发。Local Bot 交替测试主动中断和退出等待落盘，Mock 先耗尽单次请求额度，再提高预算恢复。共完成 1,200 场、1,250 次回环请求，耗时 10.52 秒。已核对请求和 Token 账目、已完成场次 ID、结果去重和运行锁释放。另做 20 轮 Lab 进出测试，键盘及渲染监听器数量均恢复到初始值。
-
-每轮主动 GC 后采样，文件描述符始终为 16，预热后到末轮 RSS 从 50.97 变为 53.24 MiB，进程峰值 RSS 为 86.36 MiB。JS 堆从 10.31 增至 12.07 MiB，其中最后 10 轮增加 0.05 MiB。单机短测仍无法排除长期内存增长，也未覆盖真实供应商的网络和计费行为。
-
-### 本地比赛记录
-
-在 Settings 的 General 将 Recording 设为 Off、Public 或 Full，按 `F2` 保存。切换到 Full 时需按 `F` 确认，配置文件也可显式设置 `game.recording`。比赛使用开赛时的设置。牌桌显示 `REC Public`、`REC Full`、`REC Off` 或 `REC Error`，保存成功后在比赛结果区显示目录。
-
-| 模式 | 文件内容 |
-| --- | --- |
-| Off | 仅内存历史、座位记忆与 Inspector |
-| Public（默认） | 公开牌局及结果，发牌事件中的底牌留空，只有摊牌会公开底牌。动作保留 Human、Agent 或 Fallback 来源 |
-| Full | 加上各席底牌、模型配置及策略版本历史、每次请求尝试、实际发送的应用层 Prompt、用量、候选动作和最终提交动作 |
-
-在 Settings → Players 编辑玩家档案，开启 **Public stats ID** 并保存，可让别人把这个档案在不同比赛中的表现关联起来。默认关闭。开启后系统生成随机 UUID，随档案保存在 `statsId`，并写入以后 Public 和 Full 录像的座位信息。Public 仍不包含模型 ID、档案 ID 或策略文本。改名、修改策略或更换模型会保留标识。若要分别统计不同策略，请分别建档。复制档案默认关闭标识，关闭并保存后再开启会生成新标识。旧录像不会补写或修改。
-
-默认目录为 `~/.aceace/matches/<match-uuid>/`。用 `ACEACE_MATCHES_DIR` 可指定其他位置。目录下的 `metadata.json` 保存版本、开赛配置、结果及完整性状态，`events.jsonl` 按全局序号追加游戏和决策事件。新录制的 2～6 人比赛统一写入 V2。V2 保留开赛头像和颜色、盲位、参与座位、发牌顺序、分池、淘汰和引擎排名。既有 V1 双人日志可直接读取和回放，缺少的身份字段使用稳定默认头像，原始文件保持原样。Public 省略私有决策事件，序号允许有间隔。终局类型有筹码归零、手数上限领先、手数上限平局、主动中止和异常中断。
-
-Public 在比赛中异步分批写入。Full 在结束或正常退出时才将私有内容写入磁盘。最终写入会同步日志并原子替换元数据。进程被强制终止时，Public 可能损失未完成的批次或未同步的尾部，Full 可能没有产生任何文件。写入失败会停止该场的录制，牌局可以继续。`readMatch` 校验字段白名单、比赛身份、事件顺序、座位、牌面、筹码转移和结算，以及 Full 的请求与策略版本关联。V2 和引擎共用加注范围计算，检查最小加注、短码全下及累计加注是否重新开放加注权。遇到坏事件时保留此前的有效前缀。相同 Schema 版本的旧记录缺少可选字段时按未知处理。分池和奇数筹码分配依据记录的实际投入核对，完整公开牌面的最佳五张由程序重新计算。校验覆盖格式和已记录状态的一致性，无法认证文件来源，也无法证明所有下注都符合完整的扑克规则。以下命令只打印状态和事件数。
-
-```sh
-bun -e 'import { readMatch } from "./src/game/match-reader"; const m = await readMatch(process.argv[1]); console.log(m.status, m.records.length, m.issues)' -- "$HOME/.aceace/matches/<match-uuid>"
-```
-
-实时 Inspector 从内存读取请求和响应，Off、Public 或写入失败时仍可查看。Full 的 `decision-sent` 表示 AceAce 已构建应用层请求并尝试发送，供应商是否已收到仍未知。收到的模型响应随 `decision-finished` 保存，提交事实以关联的 `action-taken` 为准。`strategy-updated` 保存该座位追加的策略版本。请求的 `input` 包含该座位的策略、观察及已启用的记忆。
-
-可在外部玩家档案开启 Decision rationale，或设置 `decisionRationale: true`。模型可随动作附上不超过 320 字符的理由。HTTP 适配器会分别保留兼容服务显式返回的推理摘要与公开接口中的 reasoning 信息。缺失的字段省略。解释只供复盘，录制前清理控制字符、脱敏并限制长度。DeepSeek 的接口通过 `reasoning_content` 暴露相关文本。 [DeepSeek Chat Completions 文档](https://api-docs.deepseek.com/api/create-chat-completion/)
-
-Full 文件可能包含私有底牌、策略及模型输出。采用私有文件权限，认证 Header、凭据存储及原始 HTTP 错误体不进入记录。脱敏保留固定字段与枚举的游戏含义。与已知凭据冲突的座位标识会在保存时统一换成别名，便于继续关联行动、结算及决策。短凭据依赖精确匹配或明确的认证语境，任意用户文本中尚未识别的秘密仍可能被记录。若要分享，优先使用 Public 文件，并检查你填写的玩家名称等公开内容。
-
-macOS 上用默认记忆、每手八次 Mock 决策测得，20、200 和 1,000 手对局的存活 JavaScript 堆分别增加约 1.4、13.5 和 59.1 MiB。测量在强制垃圾回收后读取 Bun JSC 堆大小，模型与牌局流程会影响内存占用。当前比赛保留完整 Trace。
-
-### Codex CLI（实验性）
-
-在 Models 里选择 Codex Provider，填写本机 CLI 支持的模型 ID，并在 Players 建立关联档案。首次使用可在终端运行 `codex login`，用 `codex login status` 查看状态。Codex 通过临时目录执行单次 `codex exec`，只继承运行和定位本机登录所需的一组环境变量。游戏不会读取登录凭据内容。CLI 仍可访问其用户权限和只读沙箱允许访问的内容，完整信息隔离尚未验证。
-
-Codex 的 `requestOptions` 支持 `reasoning_effort`，默认 `"low"`。可以改为 `"none"`，可用档位取决于所选模型。Inspector 可在内存显示 CLI 返回的摘要和可用用量。含 Codex 的比赛会把 Full 降为 Public。相同系统用户权限下的 CLI 仍可能读取以前的 HTTP 对局私有文件，文件权限和只读沙箱无法提供严格隔离。需要严格隔离时，可用 `ACEACE_DISABLE_CODEX=1 bun run start` 禁用该 Provider，或在有独立文件访问边界的环境中运行。 [Codex JSONL 事件文档](https://learn.chatgpt.com/docs/non-interactive-mode#make-output-machine-readable)
-
-### OpenAI 兼容的 HTTP 服务
-
-在 Models 中配置服务，并选择 Credential source。
-
-- **Environment** 使用 `apiKeyEnv`，在启动 AceAce 的 shell 中设置该名称对应的环境变量。在 Settings 修改服务地址时，沿用的旧引用会被清除。如要为新地址使用环境变量，可在应用地址后再选择变量。手工 JSON 中的地址与引用按所填写的组合使用。
-- **Session** 使用 `"credentialSource": "session"`。应用模型条目后，在 Models 选中它，按 `K` 打开 Credential，再按 `K` 输入或粘贴。屏幕始终显示固定掩码，`Enter` 确认，`Esc` 取消。已有密钥可用 `K` 替换，用 `D` 确认清除。
-- **None** 用于无认证服务。配置省略两个凭据字段。
-
-会话密钥仅存在于进程内。已保存连接上的密钥可以直接更新。为配置草稿输入的密钥随配置保存后才用于新比赛。密钥绑定模型条目 ID、Provider、凭据来源和规范化后的连接地址。修改连接地址、复制模型或重新启动后，需要重新输入。文件和开赛快照只保存凭据来源或引用。清除会移除应用持有的引用，JavaScript 字符串无法保证立即安全擦除。
-
-| 字段 | 用途 |
-| --- | --- |
-| `id` | 配置的唯一 ID，允许字母、数字、下划线、连字符和点 |
-| `name` | 模型的显示名称。大厅和牌桌以玩家档案名称为主 |
-| `baseUrl` | 服务的 HTTPS 基址，包含服务需要的路径前缀。对 `localhost`、`127.0.0.1`、`[::1]` 也可使用 HTTP。程序会追加 `/chat/completions` |
-| `allowInsecureHttp` | 可选。设为 `true` 才允许该模型使用非回环 HTTP 地址 |
-| `model` | 请求中发送的实际模型 ID |
-| `apiKeyEnv` | 保存 API Key 的环境变量名。无认证服务可省略。程序在选中该模型开赛时读取对应环境变量 |
-| `credentialSource` | 设为 `"session"` 使用进程内密钥，并省略 `apiKeyEnv` |
-| `requestOptions` | 可选。提供模型支持的 `reasoning_effort`、`temperature`、`max_tokens`、`max_completion_tokens` 或供应商扩展字段 |
-| `thinking` | 兼容旧配置中的 `"disabled"` 和 `"enabled"`，同一条目的 `requestOptions.thinking` 优先 |
-| `timeoutMs` | 单次决策的超时毫秒数，省略时为 15,000 |
-
-配置文件缺失、条目无效或缺少密钥时，仍可改选 Local Bot。
-
-HTTP 明文传输 API Key 和牌局数据，网络上的其他方可能读取或篡改这些内容。非回环服务请优先使用 HTTPS，只在可信环境内为确有需要的服务显式启用 `allowInsecureHttp`。AceAce 拒绝重定向。
-
-HTTP 适配器只发送已配置的额外参数。`model`、`messages`、`stream` 由 AceAce 设置，认证使用 `apiKeyEnv`。参数受到服务拒绝时走正常失败流程，单次决策只发一次请求。给同一个模型建立不同的玩家档案和 `strategyPrompt`，即可选择不同的策略。每次请求带上当前座位可见的整手行动历史。
-
-模型服务需要支持非流式 Chat Completions 和单个 JSON 动作。遇到超时、HTTP 错误、解析错误或非法动作时，系统能过牌就过牌，否则弃牌。历史中用 `!` 标记兜底动作。牌桌显示最近决策的耗时及供应商返回的用量。`in`、`out`、`think`、`total` 分别表示输入、输出、推理和总 Token，缺失的指标会省略。
-
-### 测试模型连接
-
-在 Models 选择模型后按 `T`，再按 `Enter` 确认测试已保存连接或当前配置草稿。一次测试发送一手虚构牌局的单次决策请求，可能产生 API 消耗。测试复用开赛使用的 Agent，动作须通过引擎校验，页面显示脱敏结果和供应商返回的用量。测试中按 `Esc` 取消。结果页按 `R` 重新打开测试确认。Codex 会先检查 CLI 登录，`First event to decision` 包含 CLI 和服务端等待。
-
-Settings 最低支持 34×12，可通过方向键查看当前页中的条目。牌桌的最小尺寸见下文。
-
-## 牌桌特效
-
-默认开启移动、动作反馈和获胜庆祝。可在 Settings 的 General 配置，也可编辑统一配置中的 `game.effects`。以下为 `game` 部分的示例。
-
-```json
-{
-  "effects": {
-    "motion": false,
-    "actionFeedback": true,
-    "celebration": true,
-    "speed": "fast"
-  }
-}
-```
-
-`motion` 控制发牌、翻牌和筹码移动，`actionFeedback` 控制动作标签及座位高亮，`celebration` 控制净收益提示和获胜特效。`speed` 可设为 `"normal"`、`"fast"` 或 `"off"`。Motion、Action Feedback 和 Celebration 可分别切换。Speed Off 跳过全部事件动效，静态行动信息、结算及排名仍可见。运行中按 `M` 切换速度。
-
-获胜等级按手牌结算后相对开局的净收益计算。达到 5、15、40 个大盲分别显示 Win、Big Win 和 Huge Win。低于 5 个大盲的正收益显示 Small Win。平局和未匹配下注退回按各自的结算事件展示。
-
-## 牌桌操作
-
-| 按键 | 操作 |
-| --- | --- |
-| `F` / `C` | 弃牌，或执行当前合法的过牌 / 跟注。耗尽筹码的跟注会先进入全下确认 |
-| `R` | 打开下注或加注预设。用数字键或方向键选择金额，再按 `Enter` |
-| `A` | 预览全下的实际投入，按 `Enter` 确认，`Esc` 取消 |
-| `←` / `→` | 选择合法动作，默认选中过牌或跟注 |
-| `Tab` | 在金额预设与自定义金额之间切换，也可从行动区直接打开金额输入 |
-| `Enter` | 确认当前选择。选择下注或加注时先打开金额预设 |
-| `Enter` / `Space` | 跳过当前动画，牌桌刷新后可另行确认动作 |
-| `Enter` | 在人机模式开始下一手，或在比赛结束后返回大厅 |
-| `P` / `S` | AI 观战时暂停或继续，或在暂停时执行一次动作或开启下一手 |
-| `H` / `PgUp` / `PgDn` | 展开或关闭行动历史，或在可见的历史面板中翻页 |
-| `D` | 多人牌桌查看投入分层或本手分池结果。观战会暂停以便浏览 |
-| `M` | 循环切换 Normal、Fast、Off。切换时跳过当前动画，新速度用于下一批事件 |
-| `B` | 返回大厅。比赛进行中会询问确认，`Enter` 确认，`Esc` 取消 |
-| `Esc` / `Ctrl+C` | 退出游戏。在金额、全下确认或历史面板里，`Esc` 先返回行动区 |
-
-金额预设包括 Min、½ Pot、Pot、All-in 和 Custom，以当前合法范围为准。`Add` 表示本次追加筹码，`Total` 表示本街累计投入。面对已有下注时，先将跟注额计入底池，再计算半池和满池加注，半池的小数部分向下取整。自定义金额填写本街累计投入，输入时字母快捷键不会触发牌局或全局操作。
-
-行动按钮左侧的字母是快捷键。调整窗口大小会保留同一行动的金额输入，查看底池详情后也会保留已选的下注预设。人机对战中，两手之间会显示本手净输赢和剩余筹码。双人桌宽度达到 94 列、多人桌达到 124 列时，行动历史显示在右侧。模型等待提示显示已用时间和请求时限，兜底动作在座位和历史中用 `!` 标记。最后一手的 Hand result 和整场 Match result 分开显示。达到最大手数时，按最终筹码显示领先者或平局。
-
-大厅按人数检查窗口尺寸。双人至少需要 42×18，3～4 人需要 52×19，5～6 人需要 52×20。窗口过小时无法开赛。对局中缩小到最低尺寸以下会取消待决策的请求并停止发起新请求。放大后人机模式自动继续，观战模式按 `P` 继续。`B` 返回大厅和 `Esc` 退出在小窗口中仍然可用。
-
-## 开发验证
+## Development
 
 ```sh
 bun run typecheck
 bun test
 ```
+
+[User guide](docs/guide.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)

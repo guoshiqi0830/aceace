@@ -7,9 +7,13 @@ export type Usage = ReturnType<typeof emptyUsage>
 
 function reported(usage?: TokenUsage) {
   if (!usage) return
-  const { promptTokens, completionTokens, totalTokens } = usage
+  const { promptTokens, completionTokens, reasoningTokens = 0, totalTokens } = usage
+  // Reasoning is part of completion, so never count it twice.
+  if (completionTokens != null && reasoningTokens > completionTokens) return
+  const minimum = (promptTokens ?? 0) + (completionTokens ?? reasoningTokens)
+  if (!Number.isSafeInteger(minimum) || (totalTokens != null && totalTokens < minimum)) return
   if (promptTokens == null || completionTokens == null) return totalTokens
-  return Math.max(totalTokens ?? 0, promptTokens + completionTokens)
+  return totalTokens ?? minimum
 }
 
 // All workers share this synchronous gate. Persist before dispatch so a crash

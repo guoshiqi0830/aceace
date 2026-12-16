@@ -1,6 +1,12 @@
 {
   "name": "aceace",
+  "version": "0.1.0",
+  "description": "A terminal Texas Hold'em arena for humans and AI agents.",
   "private": true,
+  "license": "MIT",
+  "engines": {
+    "bun": ">=1.4.5"
+  },
   "type": "module",
   "scripts": {
     "start": "bun src/index.tsx",

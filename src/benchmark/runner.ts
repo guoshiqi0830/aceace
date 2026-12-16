@@ -1,6 +1,7 @@
+import { invalidateLab } from "./lab"
 import { outcome } from "./outcome"
 import { mkdirSync, readdirSync } from "node:fs"
-import { acquireLock, atomic, manifestHash, readResults, readState, validateSeats } from "./checkpoint"
+import { acquireLock, atomic, manifestHash, readResults, readState, validateSeats, verifyResume } from "./checkpoint"
 import { dirname, join } from "node:path"
 import { defaultConfig, type GameConfig } from "../config"
 import { LocalBot } from "../game/bot"
@@ -139,13 +140,20 @@ export async function runBenchmark(experiment: Experiment, root: string, options
     }
     const file = (i: number) => join(results, i + ".json")
     const matches: Result[] = options.resume ? await readResults(root, experiment.matches, roster, resultKey, options.signal) : []
+    const summarized = options.resume
+      ? await verifyResume(root, experiment.id, experiment.matches, matches, roster, usage, options.signal)
+      : 0
     options.signal?.throwIfAborted()
     count = matches.length
+    // A result may have committed before a crash or partial Lab archive.
+    // Finish the archive before dispatch, even if no matches remain.
+    if (count > summarized) invalidateLab(root)
     if (options.persistSetup) atomic(join(root, "experiment.json"), JSON.stringify(experiment, null, 2))
     const completed = new Set(matches.map(m => m.index))
     // Upgrade a verified legacy run without rewriting its individual result files.
     save()
     let next = 0
+    let invalidate = options.resume && count === summarized
     const budget = new Budget(experiment, usage, save, stop)
     const worker = async () => {
       while (!stop.signal.aborted && next < experiment.matches) {
@@ -154,6 +162,10 @@ export async function runBenchmark(experiment: Experiment, root: string, options
         const result = await play(directory, index, entries, budget)
         if (!result) break
         atomic(file(index), JSON.stringify({ result, checksum: digest([resultKey, result]) }))
+        if (invalidate) {
+          invalidateLab(root)
+          invalidate = false
+        }
         matches.push(result)
         count = matches.length
         progress()

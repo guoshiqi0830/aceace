@@ -45,6 +45,15 @@ test("local schedules reproduce across concurrency, rotate seats and resume only
   expect(readFileSync(join(a, "leaderboard.csv"), "utf8").trim().split("\n")).toHaveLength(4)
 }))
 
+test("resume rebuilds a lagging or missing summary from verified results", () => temporary(async root => {
+  const full = await runBenchmark(sample, root)
+  const path = join(root, "summary.json")
+  writeFileSync(path, JSON.stringify({ ...full, completed: 1, matches: full.matches.slice(0, 1) }))
+  expect(await runBenchmark(sample, root, { resume: true })).toEqual(full)
+  rmSync(path)
+  expect(await runBenchmark(sample, root, { resume: true })).toEqual(full)
+}))
+
 test("leaderboard pools opportunities, hands and decision samples without averaging rates", () => {
   const counts = { ...emptySeatStats(), flops: 0, wins: 0, aggression: 0, calls: 0, threeBets: 0, chances: 0 }
   const ai = decisionRates([], 0).counts
@@ -64,7 +73,8 @@ test("experiment rejects duplicate aliases, unbounded concurrency and fractional
 })
 
 test("loopback HTTP gates dispatch, keeps spent budget on resume and hides private fields", () => temporary(async root => {
-  let calls = 0, active = 0, peak = 0, missing = false
+  let calls = 0, active = 0, peak = 0
+  let usage: Record<string, number> | undefined = { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 }
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     calls++
     peak = Math.max(peak, ++active)
@@ -73,7 +83,7 @@ test("loopback HTTP gates dispatch, keeps spent budget on resume and hides priva
     await Bun.sleep(10)
     active--
     return Response.json({ choices: [{ message: { content: '{"action":"fold"}' } }],
-      usage: missing ? undefined : { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } })
+      usage })
   } })
   try {
     const config: GameConfig = { ...defaultConfig,
@@ -117,10 +127,68 @@ test("loopback HTTP gates dispatch, keeps spent budget on resume and hides priva
       const text = readFileSync(join(root, file), "utf8")
       expect(text).not.toMatch(/-private|127\.0\.0\.1|aceace-12/)
     }
-    missing = true
+    rmSync(join(path, "results/0.json"))
+    const resume = () => runBenchmark({ ...spec, maxRequests: 30, maxHands: 2 }, path, { ...options, resume: true })
+    await expect(resume()).rejects.toThrow("missing or conflicting result")
+    expect(JSON.parse(readFileSync(join(path, "summary.json"), "utf8"))).toEqual(resumed)
+    rmSync(join(path, "summary.json"))
+    await expect(resume()).rejects.toThrow("completed recording without a result")
+    expect(calls).toBe(13)
+
+    for (const field of ["prompt_tokens", "completion_tokens", "reasoning_tokens"]) {
+      usage = { [field]: 10000, total_tokens: 1 }
+      const before = calls
+      const result = await runBenchmark({ ...spec, concurrency: 1, matches: 4, maxTokens: 8000, maxRequests: 4 },
+        join(root, field), options)
+      expect(result).toMatchObject({ status: "unknown-usage", requests: 1, completed: 0, reportedTokens: 0, unconfirmedRequests: 1 })
+      expect(result.reservedTokens).toBeGreaterThan(512)
+      expect(calls).toBe(before + 1)
+    }
+    usage = undefined
     const unknown = await runBenchmark({ ...spec, concurrency: 1 }, join(root, "unknown"), options)
     expect(unknown).toMatchObject({ status: "unknown-usage", requests: 1, completed: 0 })
     expect(unknown.usage[0].reservedTokens).toBeGreaterThan(512)
+  } finally { server.stop(true) }
+}))
+
+test("resume rejects an older budget with a valid checksum before dispatch but allows a lagging summary", () => temporary(async root => {
+  let calls = 0
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() {
+    calls++
+    return Response.json({ choices: [{ message: { content: '{"action":"fold"}' } }], usage: { total_tokens: 12 } })
+  } })
+  try {
+    const config: GameConfig = { ...defaultConfig,
+      models: [{ provider: "openai-compatible", id: "m", model: "mock", name: "Model",
+        baseUrl: server.url.origin, timeoutMs: 2000 }],
+      players: [{ id: "p", modelId: "m", name: "Test" }],
+    }
+    const spec = { ...sample, maxHands: 1, matches: 4, concurrency: 1, maxTokens: 100000,
+      players: sample.players.slice(0, 2).map(p => ({ ...p, profileId: "p" })) }
+    const run = (maxRequests: number) => runBenchmark({ ...spec, maxRequests }, root,
+      { config, allowHttp: true, resume: maxRequests > 1 })
+    const state = join(root, "state.json"), summary = join(root, "summary.json")
+    const first = await run(1)
+    const backup = readFileSync(state, "utf8")
+    const second = await run(2)
+    expect(second).toMatchObject({ completed: 2, requests: 2, reportedTokens: 24 })
+    const current = readFileSync(state, "utf8")
+    writeFileSync(state, backup)
+    await expect(run(3)).rejects.toThrow("budget checkpoint")
+    expect(readFileSync(state, "utf8")).toBe(backup)
+    expect(JSON.parse(readFileSync(summary, "utf8"))).toEqual(second)
+    for (const key of ["tokens", "requests"] as const) {
+      const { checksum, ...data } = JSON.parse(current)
+      data.usage[0][key]--
+      data.usage[1][key]++
+      writeFileSync(state, JSON.stringify({ ...data, checksum: digest(data) }))
+      await expect(run(3)).rejects.toThrow("budget checkpoint")
+    }
+    expect(calls).toBe(2)
+    writeFileSync(state, current)
+    writeFileSync(summary, JSON.stringify(first))
+    expect(await run(3)).toMatchObject({ status: "request-limit", completed: 3, requests: 3, reportedTokens: 36 })
+    expect(calls).toBe(3)
   } finally { server.stop(true) }
 }))
 

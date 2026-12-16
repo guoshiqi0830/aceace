@@ -1,6 +1,6 @@
 import { closeSync, fsyncSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { readMatch } from "../game/match-reader"
+import { readMatch, readMatchMetadata } from "../game/match-reader"
 import { isMatchId } from "../game/record-validation"
 import { digest } from "./experiment"
 import type { Usage } from "./budget"
@@ -52,12 +52,15 @@ export function validateSeats(result: Result, seats: readonly { seatId: string }
   }
 }
 
+function validUsage(u: Usage) {
+  return u && [u.requests, u.tokens, u.reservedTokens, u.unconfirmed].every(n => Number.isSafeInteger(n) && n >= 0)
+    && u.unconfirmed <= u.requests
+}
+
 export function readState(path: string) {
   const { checksum, ...state } = JSON.parse(readFileSync(path, "utf8"))
   if (checksum !== digest(state) || !Array.isArray(state.usage)) throw Error("Damaged budget checkpoint")
-  const valid = (n: number) => Number.isSafeInteger(n) && n >= 0
-  if (state.usage.some((u: Usage) => !u || ![u.requests, u.tokens, u.reservedTokens, u.unconfirmed].every(valid)
-    || u.unconfirmed > u.requests)) throw Error("Invalid budget checkpoint")
+  if (!state.usage.every(validUsage)) throw Error("Invalid budget checkpoint")
   return state
 }
 
@@ -87,4 +90,54 @@ export async function readResults(root: string, planned: number, roster: PublicE
     matches.push(result)
   }
   return matches
+}
+
+// A crash can leave the summary behind the results, never ahead of them.
+export async function verifyResume(root: string, id: string, planned: number, matches: Result[],
+  roster: PublicEntry[], usage: Usage[], signal?: AbortSignal) {
+  let summarized = 0
+  const path = join(root, "summary.json")
+  if (lstatSync(path, { throwIfNoEntry: false })) {
+    const summary = JSON.parse(readFileSync(path, "utf8"))
+    if (summary?.id !== id || summary.planned !== planned || !Array.isArray(summary.matches)
+      || summary.completed !== summary.matches.length)
+      throw Error("Damaged benchmark summary")
+    summarized = summary.completed
+    const rows: (PublicEntry & Usage)[] = summary.usage
+    if (!Array.isArray(rows) || rows.length !== roster.length || !rows.every(validUsage)
+      || manifestHash(id, planned, rows) !== manifestHash(id, planned, roster))
+      throw Error("Invalid benchmark usage in summary.json")
+    const total = (key: keyof Usage) => rows.reduce((sum, row) => sum + row[key], 0)
+    if (summary.requests !== total("requests") || summary.reportedTokens !== total("tokens")
+      || summary.unconfirmedRequests !== total("unconfirmed") || summary.reservedTokens !== total("reservedTokens"))
+      throw Error("Inconsistent benchmark budget in summary.json")
+    // Summaries are written after pending requests settle. Outstanding reservations
+    // from earlier runs stay charged and cannot be released by later requests.
+    for (const [i, prior] of rows.entries()) {
+      const current = usage[i]
+      if (current.requests < prior.requests || current.tokens < prior.tokens
+        || current.unconfirmed < prior.unconfirmed || current.reservedTokens < prior.reservedTokens
+        || current.requests - current.unconfirmed < prior.requests - prior.unconfirmed)
+        throw Error("Stale budget checkpoint. Restore state.json matching or newer than summary.json before resuming.")
+    }
+    const saved = new Map(matches.map(m => [m.index, m]))
+    for (const row of summary.matches) {
+      const result = saved.get(row?.index)
+      if (!result || result.matchId !== row.matchId || result.hands !== row.hands)
+        throw Error("Damaged benchmark: missing or conflicting result for a match in summary.json")
+      saved.delete(row.index)
+    }
+  }
+
+  const directory = join(root, "matches")
+  if (!lstatSync(directory, { throwIfNoEntry: false })) return summarized
+  const ids = new Set(matches.map(m => m.matchId))
+  for (const name of readdirSync(directory)) {
+    signal?.throwIfAborted()
+    if (!isMatchId(name) || ids.has(name)) continue
+    const metadata = await readMatchMetadata(join(directory, name))
+    if (metadata.status === "completed")
+      throw Error("Damaged benchmark: completed recording without a result. Restore the missing result before resuming.")
+  }
+  return summarized
 }
