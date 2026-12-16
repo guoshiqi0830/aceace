@@ -10,6 +10,29 @@
 
 ## 快速开始
 
+适用于 **macOS Apple Silicon** 和 **Linux x64（glibc）**。安装预编译版无需另装 Bun。
+
+### Homebrew
+
+```sh
+brew install guoshiqi0830/tap/aceace
+aceace
+```
+
+### 直接下载
+
+从 [GitHub Releases](https://github.com/guoshiqi0830/aceace/releases/latest) 下载对应系统的压缩包和 `SHA256SUMS`，核对 SHA-256 后解压，在交互式终端运行 `./aceace`。
+
+| 系统 | 下载文件 |
+| --- | --- |
+| macOS ARM64 | `aceace-darwin-arm64.tar.gz` |
+| Linux x64 | `aceace-linux-x64.tar.gz` |
+
+安装版默认把设置和实验保存在 `~/.aceace/`，从任意目录启动都能使用同一份配置。运行 `aceace --help` 查看命令。
+
+<details>
+<summary>从源码运行或自行编译</summary>
+
 安装 [Git](https://git-scm.com/downloads) 和 [Bun](https://bun.sh/) 1.4.5 或更高版本，在交互式终端中运行以下命令。
 
 ```sh
@@ -18,6 +41,12 @@ cd aceace
 bun install
 bun run start
 ```
+
+运行 `bun run build` 可在当前平台生成 `dist/aceace`。
+
+</details>
+
+### 第一局
 
 **进入大厅后，按 `Enter` 就能开局。** 每桌支持 2～6 人，默认对手是内置的 Local Bot。使用本地机器人对战、观战和跑实验都能离线完成，无需 API Key。
 
@@ -32,16 +61,16 @@ bun run start
 
 ## 比较两种策略
 
-在仓库根目录运行[离线示例](examples/strategy-lab.json)。第一条命令跑完 31 场比赛，第二条命令读取已保存的结果，对比 Amber 和 Blue。
+下载[离线示例](examples/strategy-lab.json)，在文件所在目录运行以下命令。从源码运行时，在仓库根目录将 `aceace` 换成 `bun run`，文件路径改为 `examples/strategy-lab.json`。第一条命令跑完 31 场比赛，第二条命令读取已保存的结果，对比 Amber 和 Blue。
 
 ```sh
-bun run benchmark examples/strategy-lab.json
-bun run lab lab-demo Amber Blue
+aceace benchmark strategy-lab.json
+aceace lab lab-demo Amber Blue
 ```
 
 三位机器人每场轮换一个座位，每三场完成一轮。Strategy Lab 只比较完整轮次，因此纳入 30 场，排除最后 1 场。结果显示，**Amber 每百手比 Blue 多输 16.86 个大盲**，但差值的 95% 区间包含 0。两者实际使用相同策略。这个例子说明，仅看排行榜上的差距，很容易高估策略之间的差异。
 
-在大厅打开 **Lab → lab-demo** 浏览结果，或查看 `.aceace/benchmarks/lab-demo/` 下的 `lab.json` 和 `lab.csv`。要复核已有实验或从中断处继续，在第一条命令末尾加上 `--resume`。要另开实验，复制示例并修改 `id`。
+在大厅打开 **Lab → lab-demo** 浏览结果，或查看安装版的 `~/.aceace/benchmarks/lab-demo/` 下的 `lab.json` 和 `lab.csv`。要复核已有实验或从中断处继续，在第一条命令末尾加上 `--resume`。要另开实验，复制示例并修改 `id`。
 
 [配置实验](docs/guide.zh-CN.md#ai-benchmark) · [解读对照结果](docs/guide.zh-CN.md#解读对照结果) · [预算与恢复](docs/guide.zh-CN.md#预算与恢复)
 

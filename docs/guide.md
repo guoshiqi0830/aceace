@@ -2,7 +2,7 @@
 
 [Back to README](../README.md) · **English** · [简体中文](guide.zh-CN.md)
 
-Run commands from the repository root unless otherwise indicated.
+This guide uses source commands from the repository root. With an installed binary, replace `bun start`, `bun run benchmark`, and `bun run lab` with `aceace`, `aceace benchmark`, and `aceace lab`. The binary keeps configuration and stakes under `~/.aceace/` and experiments in `~/.aceace/benchmarks/`. Experiment file arguments are relative to your working directory. Export environment variables in your shell. The binary ignores local `.env` and `bunfig.toml` files.
 
 - **At the table**  [Lobby controls](#lobby-controls) · [Multiplayer tables](#multiplayer-tables) · [Table controls](#table-controls) · [Table effects](#table-effects) · [AI Inspector](#ai-inspector)
 - **Review**  [History and replays](#history-and-replays) · [Match reports](#match-reports) · [Local match recordings](#local-match-recordings)
@@ -306,7 +306,7 @@ Reservations can stop a run early. Provider tokenization, hidden overhead, or ov
 Press `Ctrl+C` or send `SIGTERM` to stop and flush progress. Repeat the command with `--resume`. You may change concurrency and the overall request and token limits. Recovery keeps charges from `state.json`, verifies the experiment, profile, and strategy fingerprints, and skips committed matches.
 
 - **Missing results.** AceAce checks `summary.json` against `results/` and the recordings before dispatch. A missing or conflicting result listed in the summary, or a completed recording without a result, stops the run. Restore the original files from backup.
-- **Budget rollback.** Recovery compares cumulative requests, confirmed tokens, unconfirmed requests, and reservations per entry. If `state.json` trails the summary, restore a matching or newer checkpoint from the same experiment. A lagging summary is acceptable. A missing summary can be rebuilt, but cannot help detect a budget rollback.
+- **Budget rollback.** Recovery compares cumulative requests, confirmed tokens, unconfirmed requests, and reservations per entry. If `state.json` trails the summary, restore a matching or newer checkpoint from the same experiment. A lagging summary is acceptable. A missing summary can be rebuilt. Since 0.1.1, HTTP runs write an independent `budget.sha256` marker before dispatch. Recovery checks it even when the summary is missing or rolled back alongside the state. Back it up and restore it with `state.json`. Older runs receive a marker after verification. Completed results establish a lower bound on HTTP usage. If every file is rolled back together, local checks cannot recover charges that left no surviving evidence.
 - **Older checkpoints.** New fingerprints sort JSON object keys recursively and preserve array order. For legacy runs, use the original configuration. Swapping the small and big blind keys is supported. Other key orders may need to match the original until the first successful upgrade. Redacted seats still rotate by recorded seat order. If a legacy entry is missing or mismatched, `Invalid seat mapping` stops recovery. Keep the original directory and use a new experiment ID.
 - **Interrupted work.** Uncommitted matches restart from the beginning and may send more requests. Exhausting a shared budget cancels other in-flight matches. Keep results and budget files together. After a forced exit, remove a stale `run.lock` only after checking that the process identified by its PID has exited.
 

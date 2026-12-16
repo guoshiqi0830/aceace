@@ -36,7 +36,7 @@ export function editStake(stakes: Stakes, field: StakeField, input: string): Sta
 }
 
 // Keep last-played preferences separate from model configuration and its migration flow.
-const preferences = ".aceace/stakes.json"
+const preferences = process.env.ACEACE_STAKES_FILE || ".aceace/stakes.json"
 
 export function loadStakes(path = preferences): Stakes {
   try {

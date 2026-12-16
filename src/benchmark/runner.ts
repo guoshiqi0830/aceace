@@ -1,7 +1,7 @@
 import { invalidateLab } from "./lab"
 import { outcome } from "./outcome"
 import { mkdirSync, readdirSync } from "node:fs"
-import { acquireLock, atomic, manifestHash, readResults, readState, validateSeats, verifyResume } from "./checkpoint"
+import { acquireLock, atomic, budgetWriter, manifestHash, readResults, readState, validateSeats, verifyResultUsage, verifyResume } from "./checkpoint"
 import { dirname, join } from "node:path"
 import { defaultConfig, type GameConfig } from "../config"
 import { LocalBot } from "../game/bot"
@@ -121,11 +121,6 @@ export async function runBenchmark(experiment: Experiment, root: string, options
       completed: count, requests: usage.reduce((n, u) => n + u.requests, 0),
       tokens: usage.reduce((n, u) => n + u.tokens, 0), reserved: usage.reduce((n, u) => n + u.reservedTokens, 0),
     })
-    const save = () => {
-      const state = { fingerprint, manifest, planned: experiment.matches, usage, ...(resultKey === fingerprint ? {} : { resultKey }) }
-      atomic(statePath, JSON.stringify({ ...state, checksum: digest(state) }))
-      progress()
-    }
     if (options.resume) {
       const state = readState(statePath)
       if (state.fingerprint !== fingerprint && !legacy.includes(state.fingerprint))
@@ -144,12 +139,21 @@ export async function runBenchmark(experiment: Experiment, root: string, options
       ? await verifyResume(root, experiment.id, experiment.matches, matches, roster, usage, options.signal)
       : 0
     options.signal?.throwIfAborted()
+    const http = entries.map(entry => !!entry.agent)
+    if (options.resume) verifyResultUsage(matches, usage, http)
     count = matches.length
     // A result may have committed before a crash or partial Lab archive.
     // Finish the archive before dispatch, even if no matches remain.
     if (count > summarized) invalidateLab(root)
     if (options.persistSetup) atomic(join(root, "experiment.json"), JSON.stringify(experiment, null, 2))
     const completed = new Set(matches.map(m => m.index))
+    const writeBudget = http.some(Boolean) ? budgetWriter(root, resultKey, usage) : undefined
+    const save = () => {
+      const state = { fingerprint, manifest, planned: experiment.matches, usage, ...(resultKey === fingerprint ? {} : { resultKey }) }
+      if (writeBudget) writeBudget(state)
+      else atomic(statePath, JSON.stringify({ ...state, checksum: digest(state) }))
+      progress()
+    }
     // Upgrade a verified legacy run without rewriting its individual result files.
     save()
     let next = 0

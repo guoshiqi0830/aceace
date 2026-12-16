@@ -170,6 +170,8 @@ test("resume rejects an older budget with a valid checksum before dispatch but a
     const state = join(root, "state.json"), summary = join(root, "summary.json")
     const first = await run(1)
     const backup = readFileSync(state, "utf8")
+    const marker = join(root, "budget.sha256")
+    const oldMarker = readFileSync(marker, "utf8")
     const second = await run(2)
     expect(second).toMatchObject({ completed: 2, requests: 2, reportedTokens: 24 })
     const current = readFileSync(state, "utf8")
@@ -184,10 +186,32 @@ test("resume rejects an older budget with a valid checksum before dispatch but a
       writeFileSync(state, JSON.stringify({ ...data, checksum: digest(data) }))
       await expect(run(3)).rejects.toThrow("budget checkpoint")
     }
+    // Roll back both user-facing files or remove the summary entirely.
+    writeFileSync(state, backup)
+    writeFileSync(summary, JSON.stringify(first))
+    await expect(run(3)).rejects.toThrow("budget checkpoint")
+    rmSync(summary)
+    await expect(run(3)).rejects.toThrow("budget checkpoint")
+    const latestMarker = readFileSync(marker, "utf8")
+    writeFileSync(marker, oldMarker)
+    await expect(run(3)).rejects.toThrow("Saved matches exceed")
+    // Simulate a pre-marker experiment with the same rollback.
+    const { previousBudget, checksum, ...legacy } = JSON.parse(backup)
+    rmSync(marker)
+    await expect(run(3)).rejects.toThrow("Missing budget checkpoint")
+    writeFileSync(state, JSON.stringify({ ...legacy, checksum: digest(legacy) }))
+    await expect(run(3)).rejects.toThrow("Saved matches exceed")
     expect(calls).toBe(2)
+    writeFileSync(marker, latestMarker)
     writeFileSync(state, current)
     writeFileSync(summary, JSON.stringify(first))
     expect(await run(3)).toMatchObject({ status: "request-limit", completed: 3, requests: 3, reportedTokens: 36 })
+    expect(calls).toBe(3)
+    // A crash after writing state but before advancing the marker is recoverable.
+    const latest = JSON.parse(readFileSync(state, "utf8"))
+    writeFileSync(marker, latest.previousBudget)
+    rmSync(summary)
+    expect(await run(3)).toMatchObject({ completed: 3, reportedTokens: 36 })
     expect(calls).toBe(3)
   } finally { server.stop(true) }
 }))
@@ -207,12 +231,21 @@ test("interrupt during HTTP keeps reservation, flushes a partial journal and rel
     }
     const spec = { ...sample, concurrency: 1, maxTokens: 100000, maxRequests: 1,
       players: sample.players.map(p => ({ ...p, profileId: "p" })) }
-    const result = await runBenchmark(spec, root, { config, allowHttp: true, signal: stop.signal })
+    const state = join(root, "state.json")
+    let initial = ""
+    const result = await runBenchmark(spec, root, { config, allowHttp: true, signal: stop.signal,
+      onProgress: p => { if (!p.requests) initial = readFileSync(state, "utf8") },
+    })
     expect(result).toMatchObject({ status: "interrupted", requests: 1, completed: 0, actions: 0, unconfirmedRequests: 1 })
     const dir = join(root, "matches")
     const partial = await readMatch(join(dir, readdirSync(dir)[0]))
     expect(partial.metadata.status).toBe("interrupted")
     expect(partial.records.some(r => r.type === "action-taken")).toBe(false)
+    const charged = readFileSync(state, "utf8")
+    rmSync(join(root, "summary.json"))
+    writeFileSync(state, initial)
+    await expect(runBenchmark(spec, root, { config, allowHttp: true, resume: true })).rejects.toThrow("budget checkpoint")
+    writeFileSync(state, charged)
     const retry = await runBenchmark(spec, root, { config, allowHttp: true, resume: true })
     expect(retry).toMatchObject({ status: "request-limit", requests: 1, reservedTokens: result.reservedTokens })
   } finally { server.stop(true) }
