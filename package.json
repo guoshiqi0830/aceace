@@ -1,6 +1,6 @@
 {
   "name": "aceace",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A terminal Texas Hold'em arena for humans and AI agents.",
   "private": true,
   "license": "MIT",
@@ -9,6 +9,7 @@
   },
   "type": "module",
   "scripts": {
+    "build": "bun scripts/build.ts",
     "start": "bun src/index.tsx",
     "benchmark": "bun src/benchmark/cli.ts",
     "lab": "bun src/benchmark/lab-cli.ts",

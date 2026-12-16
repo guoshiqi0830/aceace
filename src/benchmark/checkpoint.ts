@@ -1,5 +1,5 @@
 import { closeSync, fsyncSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { readMatch, readMatchMetadata } from "../game/match-reader"
 import { isMatchId } from "../game/record-validation"
 import { digest } from "./experiment"
@@ -57,11 +57,55 @@ function validUsage(u: Usage) {
     && u.unconfirmed <= u.requests
 }
 
+// Keep the last committed HTTP budget independent of the replaceable summary.
+// Write state first, then advance the marker before dispatch. If the process
+// stops between renames, only the immediate successor can finish the write.
+function budgetDigest(key: string, usage: Usage[]) {
+  return digest([key, usage])
+}
+
+export function budgetWriter(root: string, key: string, usage: Usage[]) {
+  const marker = join(root, "budget.sha256")
+  let previous = budgetDigest(key, usage)
+  // Initialize only after recovery checks, including legacy result checks.
+  atomic(marker, previous)
+  return (state: object) => {
+    const next = budgetDigest(key, usage)
+    const checkpoint = { ...state, previousBudget: previous }
+    atomic(join(root, "state.json"), JSON.stringify({ ...checkpoint, checksum: digest(checkpoint) }))
+    if (next !== previous) atomic(marker, next)
+    previous = next
+  }
+}
+
 export function readState(path: string) {
   const { checksum, ...state } = JSON.parse(readFileSync(path, "utf8"))
   if (checksum !== digest(state) || !Array.isArray(state.usage)) throw Error("Damaged budget checkpoint")
   if (!state.usage.every(validUsage)) throw Error("Invalid budget checkpoint")
+  const marker = join(dirname(path), "budget.sha256")
+  if (lstatSync(marker, { throwIfNoEntry: false })) {
+    const saved = readFileSync(marker, "utf8")
+    if (saved !== budgetDigest(state.resultKey ?? state.fingerprint, state.usage) && saved !== state.previousBudget)
+      throw Error("Stale budget checkpoint. Restore state.json and budget.sha256 from the same run.")
+  } else if (state.previousBudget !== undefined) {
+    throw Error("Missing budget checkpoint marker budget.sha256")
+  }
   return state
+}
+
+// Legacy runs lack a marker. Even if state and summary were both rolled back,
+// every successful HTTP action in a verified result required a paid attempt.
+export function verifyResultUsage(matches: Result[], usage: Usage[], http: boolean[]) {
+  const minimum = usage.map(() => ({ requests: 0, tokens: 0 }))
+  for (const match of matches) {
+    for (const { entry, ai } of match.players) {
+      if (!http[entry]) continue
+      minimum[entry].requests += ai.actions - ai.fallbacks
+      minimum[entry].tokens += ai.tokens ?? 0
+    }
+  }
+  if (minimum.some((m, i) => m.requests > usage[i].requests || m.tokens > usage[i].tokens))
+    throw Error("Stale budget checkpoint. Saved matches exceed the recorded usage.")
 }
 
 export async function readResults(root: string, planned: number, roster: PublicEntry[], resultKey: string, signal?: AbortSignal) {
